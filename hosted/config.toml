@@ -5,7 +5,10 @@ config_version = 1
 
 [engine]
 # First fetch marks everything seen without sending (no flood on day one).
-send_backfill = false
+# Temporarily enabled for the initial hosted test — safe to keep: it only
+# applies while a feed has never been fetched (last_fetched_at is null),
+# and the persisted DB records it after the first cycle.
+send_backfill = true
 fetch_interval_minutes = 360
 max_article_age_hours = 48.0
 retention_days = 90

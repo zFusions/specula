@@ -73,5 +73,5 @@ jobs:
         run: |
           git config user.name "specula-bot"
           git config user.email "specula-bot@users.noreply.github.com"
-          git add -f hosted/specula.db hosted/specula.db-journal hosted/specula.db-wal hosted/specula.db-shm
+          git add -f hosted/specula.db* 2>/dev/null || true
           git diff --cached --quiet || (git commit -m "watch state" && git push)
