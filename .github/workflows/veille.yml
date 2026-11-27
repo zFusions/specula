@@ -45,7 +45,7 @@ jobs:
         run: cargo build --release -p specula-cli
 
       - name: Import catalog feeds
-        run: ./target/release/specula import-catalog --dir catalog-seed --db hosted/specula.db
+        run: ./target/release/specula-cli import-catalog --dir catalog-seed --db hosted/specula.db
 
       - name: Run one watch cycle
         env:
@@ -55,14 +55,14 @@ jobs:
           SPECULA_GUILD_ID: ${{ secrets.SPECULA_GUILD_ID }}
         run: |
           if [ -n "$SPECULA_BOT_TOKEN" ] && [ -n "$SPECULA_GUILD_ID" ]; then
-            ./target/release/specula run-cycle \
+            ./target/release/specula-cli run-cycle \
               --config hosted/config.toml \
               --db hosted/specula.db \
               --catalog-dir catalog-seed \
               --prefs hosted/watch_preferences.json \
               --provision
           else
-            ./target/release/specula run-cycle \
+            ./target/release/specula-cli run-cycle \
               --config hosted/config.toml \
               --db hosted/specula.db \
               --catalog-dir catalog-seed \
