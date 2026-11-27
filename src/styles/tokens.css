@@ -1,0 +1,126 @@
+/* Specula — crème, papier blanc, bleu électrique (v2 Clair) */
+@layer tokens {
+  :root {
+    color-scheme: light;
+
+    --canvas: #f1ece5;
+    --canvas-deep: #e9e2d8;
+    --ground: var(--canvas);
+    --ground-deep: var(--canvas-deep);
+    --paper: #ffffff;
+    --paper-warm: #fffdfb;
+    --inset: #f7f4ef;
+    --surface-1: #ffffff;
+    --surface-2: #f5f2ec;
+    --surface-3: #ebe6de;
+    --float: #ffffff;
+
+    --fg: #14120f;
+    --fg-2: #504a42;
+    --fg-3: #8c857a;
+    --fg-disabled: #b5aea4;
+
+    --line: rgba(20, 18, 15, 0.08);
+    --edge: rgba(20, 18, 15, 0.14);
+    --line-strong: rgba(20, 18, 15, 0.22);
+
+    --accent: #0047ff;
+    --accent-hot: #1a58ff;
+    --accent-text: #0040e8;
+    --accent-ring: rgba(0, 71, 255, 0.32);
+    --accent-wash: rgba(0, 71, 255, 0.07);
+    --accent-line: rgba(0, 71, 255, 0.35);
+
+    --ok: #0d6b3d;
+    --warn: #a85f06;
+    --danger: #b82c29;
+
+    --hover: rgba(0, 71, 255, 0.05);
+    --press: rgba(0, 71, 255, 0.1);
+    --sel: #ffffff;
+    --pick: rgba(0, 71, 255, 0.08);
+    --pick-ring: rgba(0, 71, 255, 0.2);
+
+    --scrollbar: rgba(20, 18, 15, 0.22);
+
+    --r-pill: 999px;
+    --r-xl: 20px;
+    --r-lg: 16px;
+    --r-md: 11px;
+    --r-sm: 8px;
+    --r-xs: 6px;
+
+    --rail-w: 220px;
+
+    --h-lg: 38px;
+    --h-md: 32px;
+    --h-sm: 28px;
+    --h-xs: 22px;
+    --toolbar-h: 46px;
+    --row-h: 52px;
+
+    --page-px: clamp(28px, 4vw, 44px);
+    --page-pt: clamp(4px, 1.2vh, 12px);
+    --page-gap: 20px;
+    --page-pb: clamp(36px, 6vh, 56px);
+
+    --font-ui: "Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --font-code: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    --fs-micro: 10.5px;
+    --fs-meta: 12px;
+    --fs-small: 13px;
+    --fs-body: 14px;
+    --fs-section: 15px;
+    --fs-title: clamp(28px, 2.8vw, 36px);
+    --fs-display: clamp(34px, 3.5vw, 44px);
+    --lh-body: 1.52;
+    --lh-tight: 1.12;
+
+    --shadow-sheet: 0 0 0 1px var(--edge);
+    --shadow-panel: 0 1px 2px rgba(20, 14, 8, 0.04);
+    --shadow-lift: 0 12px 32px rgba(20, 14, 8, 0.08);
+    --shadow-blue: 0 6px 20px rgba(0, 71, 255, 0.22);
+
+    --dur-fast: 110ms;
+    --dur-base: 190ms;
+    --dur-slow: 260ms;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --spring: linear(
+      0,
+      0.051,
+      0.172,
+      0.327,
+      0.489,
+      0.64,
+      0.769,
+      0.873,
+      0.952,
+      1.006,
+      1.039,
+      1.057,
+      1.063,
+      1.061,
+      1.054,
+      1.044,
+      1.034,
+      1.024,
+      1.016,
+      1.009,
+      1.004,
+      1,
+      0.998,
+      0.997,
+      0.996,
+      0.996,
+      0.997,
+      0.997,
+      0.998,
+      0.998,
+      0.999,
+      0.999,
+      1
+    );
+    --dur-spring: 460ms;
+    --press-scale: 0.97;
+  }
+}

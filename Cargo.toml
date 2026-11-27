@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["engine", "cli", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+specula-engine = { path = "engine" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

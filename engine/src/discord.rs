@@ -1,0 +1,378 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::error::{EngineError, EngineResult};
+use crate::fetcher::HttpClient;
+use crate::renderer::payload_json;
+use crate::renderer::DiscordPayload;
+
+const DISCORD_API: &str = "https://discord.com/api/v10";
+const MAX_RETRIES: u32 = 8;
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
+/// Process-wide gate: every Tauri command builds its own DiscordClient, so a
+/// per-client lock can't serialize calls. Discord rate limits are per-token —
+/// one global lock keeps concurrent UI calls from stampeding the API.
+static SEND_GATE: Mutex<()> = Mutex::new(());
+
+/// Discord REST client. Channel creation is idempotent: `ensure_*` methods
+/// list existing channels first and only create what's missing.
+pub struct DiscordClient {
+    http: HttpClient,
+    base_url: String,
+    token: String,
+}
+
+#[derive(Debug)]
+pub struct SentMessage {
+    pub id: String,
+    pub channel_id: String,
+}
+
+impl DiscordClient {
+    pub fn new(token: &str) -> EngineResult<Self> {
+        Self::with_options(token, DISCORD_API, false)
+    }
+
+    /// `allow_private_http` is for tests against a local mock only.
+    pub fn for_testing(token: &str, base_url: &str) -> EngineResult<Self> {
+        Self::with_options(token, base_url, true)
+    }
+
+    fn with_options(token: &str, base_url: &str, allow_private: bool) -> EngineResult<Self> {
+        Ok(Self {
+            http: HttpClient::new(allow_private)?,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+        })
+    }
+
+    /// Validate the token: GET /users/@me. Returns the full user object
+    /// (id, username, avatar, bot flag…) so callers can display a profile.
+    pub fn validate_token(&self) -> EngineResult<serde_json::Value> {
+        self.request("GET", "/users/@me", None)
+    }
+
+    /// CDN avatar URL for a `/users/@me` payload — custom avatar when set,
+    /// otherwise the default embed avatar for the account's index.
+    pub fn avatar_url_for(user: &serde_json::Value) -> String {
+        let id = user["id"].as_str().unwrap_or("0");
+        if let Some(hash) = user["avatar"].as_str() {
+            if !hash.is_empty() {
+                let ext = if hash.starts_with("a_") { "gif" } else { "png" };
+                return format!("https://cdn.discordapp.com/avatars/{id}/{hash}.{ext}?size=128");
+            }
+        }
+        // Default avatar: new usernames use (id >> 22) % 6, legacy discriminator % 5.
+        let index = if user["discriminator"].as_str() == Some("0") {
+            id.parse::<u64>().map(|n| (n >> 22) % 6).unwrap_or(0)
+        } else {
+            user["discriminator"]
+                .as_str()
+                .and_then(|d| d.parse::<u64>().ok())
+                .map(|d| d % 5)
+                .unwrap_or(0)
+        };
+        format!("https://cdn.discordapp.com/embed/avatars/{index}.png")
+    }
+
+    /// List guilds the bot can see.
+    pub fn list_guilds(&self) -> EngineResult<Vec<Value>> {
+        let v = self.request("GET", "/users/@me/guilds", None)?;
+        Ok(serde_json::from_value(v).unwrap_or_default())
+    }
+
+    /// List roles of a guild (for ping_role_id selection in the UI).
+    pub fn list_roles(&self, guild_id: &str) -> EngineResult<Vec<Value>> {
+        let v = self.request("GET", &format!("/guilds/{guild_id}/roles"), None)?;
+        Ok(serde_json::from_value(v).unwrap_or_default())
+    }
+
+    /// List channels of a guild.
+    pub fn list_guild_channels(&self, guild_id: &str) -> EngineResult<Vec<Value>> {
+        let v = self.request("GET", &format!("/guilds/{guild_id}/channels"), None)?;
+        Ok(serde_json::from_value(v).unwrap_or_default())
+    }
+
+    /// Find or create a category (type 4). Idempotent by name.
+    pub fn ensure_category(&self, guild_id: &str, name: &str) -> EngineResult<String> {
+        let channels = self.list_guild_channels(guild_id)?;
+        if let Some(id) = find_channel(&channels, name, 4) {
+            return Ok(id);
+        }
+        let body = json!({ "name": name, "type": 4 });
+        let v = self.request("POST", &format!("/guilds/{guild_id}/channels"), Some(&body))?;
+        Ok(v["id"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Find or create a text channel (type 0) under a category. Idempotent by
+    /// name + parent. Discord lowercases channel names.
+    pub fn ensure_channel(
+        &self,
+        guild_id: &str,
+        category_id: &str,
+        name: &str,
+    ) -> EngineResult<String> {
+        let channels = self.list_guild_channels(guild_id)?;
+        let wanted = discord_channel_name(name);
+        if let Some(id) = channels.iter().find_map(|c| {
+            let is_text = c["type"].as_i64() == Some(0);
+            let parent = c["parent_id"].as_str().unwrap_or("");
+            let cname = c["name"].as_str().unwrap_or("");
+            (is_text && parent == category_id && cname == wanted)
+                .then(|| c["id"].as_str().unwrap_or_default().to_string())
+        }) {
+            return Ok(id);
+        }
+        let body = json!({
+            "name": wanted,
+            "type": 0,
+            "parent_id": category_id,
+        });
+        let v = self.request("POST", &format!("/guilds/{guild_id}/channels"), Some(&body))?;
+        Ok(v["id"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Batch variant of [`ensure_channel`]: lists guild channels ONCE, then
+    /// creates only the missing ones. Returns `(channel_id, requested_name)`
+    /// aligned with `names`. Provisioning N themes costs ~N+2 API calls
+    /// instead of ~2N+1 — matters because every call is rate-limit gated.
+    pub fn ensure_channels(
+        &self,
+        guild_id: &str,
+        category_id: &str,
+        names: &[String],
+    ) -> EngineResult<Vec<(String, String)>> {
+        let mut channels = self.list_guild_channels(guild_id)?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let wanted = discord_channel_name(name);
+            let existing = channels.iter().find_map(|c| {
+                let is_text = c["type"].as_i64() == Some(0);
+                let parent = c["parent_id"].as_str().unwrap_or("");
+                let cname = c["name"].as_str().unwrap_or("");
+                (is_text && parent == category_id && cname == wanted)
+                    .then(|| c["id"].as_str().unwrap_or_default().to_string())
+            });
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    let body = json!({
+                        "name": wanted,
+                        "type": 0,
+                        "parent_id": category_id,
+                    });
+                    let v =
+                        self.request("POST", &format!("/guilds/{guild_id}/channels"), Some(&body))?;
+                    let id = v["id"].as_str().unwrap_or_default().to_string();
+                    // Keep the snapshot fresh so duplicate names in `names`
+                    // resolve to the channel we just created.
+                    channels.push(v);
+                    id
+                }
+            };
+            out.push((id, name.clone()));
+        }
+        Ok(out)
+    }
+
+    /// Delete a channel (204 No Content on success). Used when the user
+    /// removes a Specula channel — the salon disappears from Discord too.
+    pub fn delete_channel(&self, channel_id: &str) -> EngineResult<()> {
+        self.request("DELETE", &format!("/channels/{channel_id}"), None)?;
+        Ok(())
+    }
+
+    /// Send an embed payload to a guild channel.
+    pub fn send_channel_message(
+        &self,
+        channel_id: &str,
+        payload: &DiscordPayload,
+    ) -> EngineResult<SentMessage> {
+        let body = payload_json(payload);
+        let path = format!("/channels/{channel_id}/messages");
+        let v = self.request("POST", &path, Some(&body))?;
+        Ok(SentMessage {
+            id: v["id"].as_str().unwrap_or_default().to_string(),
+            channel_id: channel_id.to_string(),
+        })
+    }
+
+    /// Webhook-only client for testing before a guild exists: no token needed.
+    /// `allow_private` permits http://127.0.0.1 mock servers — dev/test only.
+    pub fn for_webhook(allow_private: bool) -> EngineResult<Self> {
+        Ok(Self {
+            http: HttpClient::new(allow_private)?,
+            base_url: DISCORD_API.to_string(),
+            token: String::new(),
+        })
+    }
+
+    /// Send a pre-built JSON payload (Value) to a webhook. Used by the CLI
+    /// for webhook-only delivery before guild channels exist.
+    pub fn send_webhook_value(&self, webhook_url: &str, body: &Value) -> EngineResult<SentMessage> {
+        let _guard = SEND_GATE.lock().unwrap();
+        // Webhook endpoints carry their own secret in the URL — no bot auth.
+        // wait=true makes Discord return the created message (id for deliveries).
+        let url = webhook_wait_url(webhook_url);
+        let resp = self.http.post_json_raw(&url, body, None)?;
+        handle_response(resp, &url).map(|v| SentMessage {
+            id: v["id"].as_str().unwrap_or_default().to_string(),
+            channel_id: "webhook".to_string(),
+        })
+    }
+
+    /// Send to a webhook URL (full URL, used for testing before a guild exists).
+    /// The URL contains a secret token — never log it.
+    pub fn send_webhook(
+        &self,
+        webhook_url: &str,
+        payload: &DiscordPayload,
+    ) -> EngineResult<SentMessage> {
+        let body = payload_json(payload);
+        let _guard = SEND_GATE.lock().unwrap();
+        let url = webhook_wait_url(webhook_url);
+        let resp = self.http.post_json_raw(&url, &body, None)?;
+        handle_response(resp, &url).map(|v| SentMessage {
+            id: v["id"].as_str().unwrap_or_default().to_string(),
+            channel_id: "webhook".to_string(),
+        })
+    }
+
+    // ---------- internals ----------
+
+    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> EngineResult<Value> {
+        let url = format!("{}{path}", self.base_url);
+        let _guard = SEND_GATE.lock().unwrap();
+        for attempt in 0..MAX_RETRIES {
+            let resp = self
+                .http
+                .request_json(method, &url, body, Some(&self.token))?;
+            match classify(resp, &url, attempt)? {
+                Ok(v) => return Ok(v),
+                Err(wait) => {
+                    std::thread::sleep(wait);
+                    continue;
+                }
+            }
+        }
+        Err(EngineError::Discord {
+            status: 429,
+            body: "rate limit retries exhausted".to_string(),
+        })
+    }
+}
+
+/// Discord channel names: lowercase, spaces → dashes, limited charset.
+pub fn discord_channel_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else if c.is_whitespace() || c == ' ' {
+                '-'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+fn find_channel(channels: &[Value], name: &str, channel_type: i64) -> Option<String> {
+    let wanted = discord_channel_name(name);
+    channels.iter().find_map(|c| {
+        (c["type"].as_i64() == Some(channel_type) && c["name"].as_str().unwrap_or("") == wanted)
+            .then(|| c["id"].as_str().unwrap_or_default().to_string())
+    })
+}
+
+/// Outcome of one HTTP attempt: Ok(Value) success, Err(Duration) = wait & retry.
+fn classify(
+    resp: reqwest::blocking::Response,
+    url: &str,
+    attempt: u32,
+) -> EngineResult<Result<Value, Duration>> {
+    let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<f64>().ok());
+    let rate_remaining = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<i64>().ok());
+    let rate_reset_after = resp
+        .headers()
+        .get("x-ratelimit-reset-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<f64>().ok());
+    let body_text = resp.text().unwrap_or_default();
+
+    if status == 429 {
+        if attempt + 1 >= MAX_RETRIES {
+            return Err(EngineError::Discord {
+                status,
+                body: body_text,
+            });
+        }
+        // Discord sends retry_after in the JSON body (seconds, float) or
+        // Retry-After / X-RateLimit-Reset-After headers.
+        let wait_secs = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| v["retry_after"].as_f64())
+            .or(retry_after)
+            .or(rate_reset_after)
+            .unwrap_or(1.0);
+        let wait = Duration::from_secs_f64(wait_secs).min(MAX_RATE_LIMIT_WAIT);
+        tracing::warn!(url, wait_secs, "discord rate limited, retrying");
+        return Ok(Err(wait));
+    }
+
+    // Proactive backoff: remaining == 0 → wait until reset.
+    if rate_remaining == Some(0) {
+        if let Some(reset) = rate_reset_after {
+            if reset > 0.0 && attempt + 1 < MAX_RETRIES {
+                let wait = Duration::from_secs_f64(reset).min(MAX_RATE_LIMIT_WAIT);
+                tracing::debug!(url, "discord rate limit bucket empty, waiting");
+                return Ok(Err(wait));
+            }
+        }
+    }
+
+    if !(200..300).contains(&status) {
+        return Err(EngineError::Discord {
+            status,
+            body: body_text,
+        });
+    }
+    // 204/empty bodies (DELETE) carry no JSON.
+    if body_text.trim().is_empty() {
+        return Ok(Ok(Value::Null));
+    }
+    let v: Value = serde_json::from_str(&body_text).map_err(|e| EngineError::Discord {
+        status,
+        body: format!("invalid JSON: {e}"),
+    })?;
+    Ok(Ok(v))
+}
+
+/// Append `wait=true` so Discord returns the created message (id for deliveries).
+fn webhook_wait_url(url: &str) -> String {
+    let sep = if url.contains('?') { "&" } else { "?" };
+    format!("{url}{sep}wait=true")
+}
+
+fn handle_response(resp: reqwest::blocking::Response, _url: &str) -> EngineResult<Value> {
+    let status = resp.status().as_u16();
+    let text = resp.text().unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(EngineError::Discord { status, body: text });
+    }
+    Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({"id": "0"})))
+}

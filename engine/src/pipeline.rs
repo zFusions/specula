@@ -1,0 +1,840 @@
+use std::collections::HashMap;
+
+use crate::dedup;
+use crate::discord::DiscordClient;
+use crate::enricher::Enricher;
+use crate::error::EngineResult;
+use crate::fetcher::{decode_text, HttpClient};
+use crate::logs::redact_secrets;
+use crate::parser::{self, Article};
+use crate::renderer::{self, RenderContext, Template};
+use crate::scorer::{self, Importance, ScoredArticle, ThemeProfile};
+use crate::store::{ChannelRow, FeedRow, Store, WatchPreferences};
+use crate::text::{contains_phrase, normalize_title};
+use crate::timeutil::now_rfc3339;
+
+#[derive(Debug, Clone)]
+pub struct CycleOptions {
+    /// Send backfill articles on a feed's first successful fetch.
+    pub send_backfill: bool,
+    /// Build payloads but send nothing; collects them in the report.
+    pub dry_run: bool,
+    /// Global default max article age (hours) when a channel doesn't override.
+    pub max_article_age_hours: f64,
+    /// Title-similarity dedup window (hours).
+    pub dedup_window_hours: i64,
+    /// Retention purge in days (0 = disabled).
+    pub retention_days: i64,
+    /// Optional local-LLM digest via Ollama (§4.9). `None` or unreachable →
+    /// extractive digests only; the cycle never breaks on LLM failure.
+    pub ollama: Option<crate::ollama::OllamaConfig>,
+}
+
+impl Default for CycleOptions {
+    fn default() -> Self {
+        Self {
+            send_backfill: false,
+            dry_run: false,
+            max_article_age_hours: 48.0,
+            dedup_window_hours: 168,
+            retention_days: 90,
+            ollama: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct CycleReport {
+    pub feeds_fetched: usize,
+    pub feeds_not_modified: usize,
+    pub feeds_failed: Vec<(String, String)>,
+    pub articles_seen: usize,
+    pub articles_duplicate_url: usize,
+    pub articles_duplicate_title: usize,
+    /// Catalog articles the local LLM judged off-theme (RELEVANT: non).
+    pub articles_filtered_irrelevant: usize,
+    pub sent: Vec<SentRecord>,
+    pub skipped_already_delivered: usize,
+    pub dry_run_payloads: Vec<serde_json::Value>,
+    pub interrupted_deliveries: usize,
+    pub purged_deliveries: usize,
+    pub purged_seen: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SentRecord {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub title: String,
+    pub url: String,
+    pub message_id: Option<String>,
+    pub score: f64,
+    pub importance: String,
+}
+
+struct Candidate {
+    feed: FeedRow,
+    article: Article,
+    canonical_url: String,
+    url_hash: String,
+    source_count: usize,
+    source_ids: Vec<String>,
+    related_sources: Vec<String>,
+}
+
+/// Run one watch cycle: fetch eligible feeds, dedup, score, render, deliver.
+/// A failing feed never interrupts the others. `progress` receives coarse
+/// stage updates (`fetch i/n`, `analyse`, `envoi`, `digest`, `termine`) so
+/// UIs can show the cycle is alive during long runs.
+pub fn run_cycle(
+    store: &Store,
+    http: &HttpClient,
+    discord: Option<&DiscordClient>,
+    opts: &CycleOptions,
+    progress: Option<&dyn Fn(&str)>,
+) -> CycleReport {
+    let emit = |msg: &str| {
+        if let Some(p) = progress {
+            p(msg);
+        }
+    };
+    let mut report = CycleReport {
+        interrupted_deliveries: store.mark_interrupted_deliveries().unwrap_or(0),
+        ..Default::default()
+    };
+    if opts.retention_days > 0 {
+        if let Ok((d, s)) = store.purge_older_than(opts.retention_days) {
+            report.purged_deliveries = d;
+            report.purged_seen = s;
+        }
+    }
+
+    let feeds = match store.eligible_feeds() {
+        Ok(f) => f,
+        Err(e) => {
+            report
+                .feeds_failed
+                .push(("store".into(), redact_secrets(&e.to_string())));
+            return report;
+        }
+    };
+    let channels = store.channels(true).unwrap_or_default();
+    let themes = store.themes().unwrap_or_default();
+    let theme_profiles: HashMap<String, ThemeProfile> = themes
+        .iter()
+        .map(|t| {
+            (
+                t.id.clone(),
+                ThemeProfile {
+                    id: t.id.clone(),
+                    keywords: t.keywords.clone(),
+                    critical_keywords: t.critical_keywords.clone(),
+                },
+            )
+        })
+        .collect();
+    let theme_rows: HashMap<String, crate::store::ThemeRow> =
+        themes.into_iter().map(|t| (t.id.clone(), t)).collect();
+    let feedback_deltas = store.theme_feedback_deltas().unwrap_or_default();
+    let interest_answers = store.interest_answers_by_theme().unwrap_or_default();
+    let watch_preferences = store.watch_preferences().unwrap_or_default();
+
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut enricher = Enricher::new(http);
+
+    let feed_total = feeds.len();
+    for (feed_idx, feed) in feeds.iter().enumerate() {
+        if (feed_idx + 1) % 5 == 0 || feed_idx + 1 == feed_total {
+            emit(&format!("fetch {}/{}", feed_idx + 1, feed_total));
+        }
+        match fetch_and_parse(feed, http) {
+            Ok(FetchOutcome::NotModified) => {
+                let _ = store.mark_feed_success(&feed.id, None, None, true);
+                report.feeds_not_modified += 1;
+            }
+            Ok(FetchOutcome::Articles {
+                articles,
+                etag,
+                last_modified,
+            }) => {
+                let first_fetch = feed.last_fetched_at.is_none();
+                let mut recent_norms = store
+                    .recent_title_norms(&window_start(opts.dedup_window_hours), 500)
+                    .unwrap_or_default();
+                let mut feed_articles = 0usize;
+                for article in articles {
+                    feed_articles += 1;
+                    process_article(
+                        store,
+                        feed,
+                        article,
+                        first_fetch,
+                        opts,
+                        &mut recent_norms,
+                        &mut candidates,
+                        &mut report,
+                    );
+                }
+                let _ = store.mark_feed_success(
+                    &feed.id,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    false,
+                );
+                report.feeds_fetched += 1;
+                tracing::debug!(feed = %feed.id, articles = feed_articles, "feed cycle done");
+            }
+            Err(e) => {
+                let msg = redact_secrets(&e.to_string());
+                let _ = store.mark_feed_failure(&feed.id, &msg);
+                report.feeds_failed.push((feed.id.clone(), msg));
+                tracing::warn!(feed = %feed.id, error = %redact_secrets(&e.to_string()), "feed failed");
+            }
+        }
+    }
+
+    // Fold cross-feed near-duplicates into their first representative. This
+    // happens after fetching so corroboration boosts importance without
+    // publishing the same story repeatedly.
+    let mut clustered: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let norm = normalize_title(&candidate.article.title);
+        if let Some(existing) = clustered
+            .iter_mut()
+            .find(|item| dedup::titles_match(&norm, &normalize_title(&item.article.title)))
+        {
+            if !existing.source_ids.contains(&candidate.feed.id) {
+                existing.source_count += 1;
+                existing.source_ids.push(candidate.feed.id.clone());
+            }
+            if existing.feed.id != candidate.feed.id
+                && !existing.related_sources.contains(&candidate.feed.name)
+            {
+                existing.related_sources.push(candidate.feed.name);
+            }
+        } else {
+            clustered.push(candidate);
+        }
+    }
+    let candidates = clustered;
+    emit("analyse");
+
+    // ---- delivery phase ----
+    // Local LLM digest client (optional). One availability probe per cycle;
+    // every per-article failure falls back to the extractive digest.
+    let ollama = opts.ollama.as_ref().and_then(|c| {
+        match crate::ollama::OllamaClient::new(c.clone()) {
+            Ok(client) => {
+                if client.is_available() {
+                    Some(client)
+                } else {
+                    tracing::info!("ollama enabled but unreachable — extractive digests only");
+                    None
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "ollama client init failed — extractive digests only");
+                None
+            }
+        }
+    });
+    let digest_for = |article: &Article,
+                      feed_name: &str,
+                      theme: Option<crate::ollama::ThemeContext>|
+     -> crate::ollama::ArticleDigest {
+        match &ollama {
+            Some(client) => {
+                client.digest_article_for(article, feed_name, &watch_preferences, theme)
+            }
+            None => crate::ollama::extractive_digest(article, feed_name),
+        }
+    };
+
+    let realtime_total = channels.iter().filter(|c| c.mode == "realtime").count();
+    let mut realtime_idx = 0usize;
+    for channel in &channels {
+        if channel.mode != "realtime" {
+            continue; // daily/weekly digests handled below
+        }
+        realtime_idx += 1;
+        emit(&format!("envoi {realtime_idx}/{realtime_total}"));
+        let theme_profile = channel
+            .theme_id
+            .as_deref()
+            .and_then(|id| theme_profiles.get(id));
+        let theme_row = channel
+            .theme_id
+            .as_deref()
+            .and_then(|id| theme_rows.get(id));
+
+        let mut scored: Vec<(&Candidate, ScoredArticle)> = candidates
+            .iter()
+            .filter(|c| feed_matches_channel(&c.feed, channel))
+            .map(|c| {
+                let mut s = scorer::score_article(&c.article, &c.feed, theme_profile);
+                if let Some(preference) = theme_row.and_then(|theme| theme.preference.as_deref()) {
+                    match preference {
+                        "like" => {
+                            s.score = (s.score + 0.06).min(1.0);
+                            s.reasons.push("thème apprécié par vous".into());
+                        }
+                        "pass" if s.importance != Importance::Critical => {
+                            s.score = (s.score - 0.12).max(0.0);
+                            s.reasons.push("thème moins prioritaire pour vous".into());
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(theme_id) = channel.theme_id.as_deref() {
+                    if let Some(delta) = feedback_deltas.get(theme_id) {
+                        s.score = (s.score + delta).clamp(0.0, 1.0);
+                        if delta.abs() >= 0.01 {
+                            s.reasons.push("ajusté selon vos retours précédents".into());
+                        }
+                    }
+                    if s.importance != Importance::Critical {
+                        if let Some(answers) = interest_answers.get(theme_id) {
+                            let searchable = normalize_title(&format!(
+                                "{} {}",
+                                c.article.title,
+                                c.article.summary.as_deref().unwrap_or("")
+                            ));
+                            let interest_delta: f64 = answers
+                                .iter()
+                                .filter(|answer| {
+                                    answer.keywords.iter().any(|keyword| {
+                                        let keyword = normalize_title(keyword);
+                                        contains_phrase(&searchable, &keyword)
+                                    })
+                                })
+                                .map(|answer| (answer.rating as f64 - 1.5) * 0.035)
+                                .sum::<f64>()
+                                .clamp(-0.14, 0.14);
+                            if interest_delta.abs() >= 0.01 {
+                                s.score = (s.score + interest_delta).clamp(0.0, 1.0);
+                                s.reasons.push("ajusté selon vos sujets préférés".into());
+                            }
+                        }
+                    }
+                }
+                if s.importance != Importance::Critical {
+                    let delta = watch_preference_delta(&c.article, &watch_preferences);
+                    if delta.abs() >= 0.01 {
+                        s.score = (s.score + delta).clamp(0.0, 1.0);
+                        s.priority_score = (s.priority_score + delta).clamp(0.0, 1.0);
+                        s.reasons
+                            .push("ajusté selon vos préférences de veille".into());
+                    }
+                }
+                (c, s)
+            })
+            .filter(|(c, s)| {
+                // Feeds the user imported themselves (OPML → `import-` ids)
+                // bypass the relevance gate: they asked for them explicitly,
+                // so we deliver and format — never silently drop their picks.
+                if c.feed.id.starts_with("import-") {
+                    return true;
+                }
+                let volume_adjustment = match watch_preferences.volume.as_str() {
+                    "essential" => 0.12,
+                    "complete" => -0.08,
+                    _ => 0.0,
+                };
+                // Catalog feeds on a themed channel must land on at least one
+                // curated keyword: trust+freshness alone floor around 0.7 for
+                // trust-3 sources, which let off-topic posts (e.g. a squid
+                // column on a security blog) slip through the score gate.
+                let keyword_gate = !s.themed || s.keyword_hits > 0;
+                s.importance == Importance::Critical
+                    || (keyword_gate
+                        && s.score >= (channel.min_score + volume_adjustment).clamp(0.0, 1.0))
+            })
+            .filter(|(c, _)| !scorer::exceeds_max_age(&c.article, channel.max_article_age_hours))
+            .collect();
+
+        for (candidate, score) in &mut scored {
+            let corroboration = (candidate.source_count.saturating_sub(1).min(3) as f64) * 0.04;
+            score.priority_score = (score.priority_score + corroboration).min(1.0);
+            if candidate.source_count > 1 {
+                score.reasons.push(format!(
+                    "corroborated by {} independent feeds",
+                    candidate.source_count
+                ));
+            }
+        }
+        scored.sort_by(|a, b| b.1.priority_score.total_cmp(&a.1.priority_score));
+        scored.truncate(channel.max_articles_per_cycle.max(0) as usize);
+
+        for (cand, mut scored_article) in scored {
+            // Enrich image once per article (cache inside enricher).
+            if scored_article.article.image.is_none() {
+                if let Some(img) =
+                    enricher.image_for(&cand.canonical_url, cand.article.image.as_deref())
+                {
+                    scored_article.article.image = Some(img);
+                }
+            }
+
+            // Digest the article (LLM if available, extractive otherwise) —
+            // same embed layout either way (§4.10). On themed channels the
+            // model also returns a relevance verdict: catalog articles it
+            // judges off-topic are dropped (imported feeds and critical
+            // alerts always pass — the user chose those sources).
+            let theme_ctx = theme_row.map(|t| crate::ollama::ThemeContext {
+                name: t.name.as_str(),
+                description: t.description.as_deref(),
+                keywords: t.keywords.as_slice(),
+            });
+            let digest = digest_for(&scored_article.article, &cand.feed.name, theme_ctx);
+            if digest.relevant == Some(false)
+                && scored_article.importance != Importance::Critical
+                && !cand.feed.id.starts_with("import-")
+            {
+                report.articles_filtered_irrelevant += 1;
+                continue;
+            }
+            let ctx = RenderContext {
+                feed: &cand.feed,
+                theme_name: theme_row.map(|t| t.name.as_str()),
+                theme_color_hex: theme_row.and_then(|t| t.color_hex.as_deref()),
+                template: Template::parse(&channel.template),
+                source_count: cand.source_count,
+                related_names: &cand.related_sources,
+            };
+            let mut payload =
+                renderer::build_payload_with_digest(&scored_article, &ctx, Some(&digest));
+            // Configured ping: threshold per channel ("critical" default,
+            // "high" also pings elevated stories, "off" never) and targets
+            // can be a role, a user, or both.
+            let ping_fires = match channel.ping_min_importance.as_str() {
+                "off" => false,
+                "high" => matches!(
+                    scored_article.importance,
+                    Importance::High | Importance::Critical
+                ),
+                _ => scored_article.importance == Importance::Critical,
+            };
+            if ping_fires {
+                payload = renderer::with_mentions(
+                    payload,
+                    channel.ping_role_id.as_deref(),
+                    channel.ping_user_id.as_deref(),
+                );
+            }
+
+            if opts.dry_run || discord.is_none() {
+                report
+                    .dry_run_payloads
+                    .push(renderer::payload_json(&payload));
+                continue;
+            }
+
+            let discord = discord.unwrap();
+            let begin = store.delivery_begin(
+                &cand.url_hash,
+                &channel.id,
+                &scored_article.article.title,
+                &scored_article.article.url,
+                Some(scored_article.score),
+                Some(scored_article.importance.as_str()),
+            );
+            let delivery_id = match begin {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    report.skipped_already_delivered += 1;
+                    continue;
+                }
+                Err(e) => {
+                    report
+                        .feeds_failed
+                        .push((channel.id.clone(), redact_secrets(&e.to_string())));
+                    continue;
+                }
+            };
+
+            match discord.send_channel_message(&channel.id, &payload) {
+                Ok(msg) => {
+                    let _ = store.delivery_confirm(delivery_id, &msg.id);
+                    report.sent.push(SentRecord {
+                        channel_id: channel.id.clone(),
+                        channel_name: channel.name.clone(),
+                        title: scored_article.article.title.clone(),
+                        url: scored_article.article.url.clone(),
+                        message_id: Some(msg.id),
+                        score: scored_article.score,
+                        importance: scored_article.importance.as_str().to_string(),
+                    });
+                }
+                Err(e) => {
+                    let msg = redact_secrets(&e.to_string());
+                    let _ = store.delivery_fail(delivery_id, &msg);
+                    report.feeds_failed.push((channel.id.clone(), msg));
+                }
+            }
+        }
+    }
+
+    // ---- digest phase: daily/weekly channels ----
+    emit("digest");
+    for channel in &channels {
+        if channel.mode == "realtime" {
+            continue;
+        }
+        maybe_send_digest(store, discord, opts, channel, &theme_rows, &mut report);
+    }
+
+    emit("termine");
+    report
+}
+
+fn watch_preference_delta(article: &Article, preferences: &WatchPreferences) -> f64 {
+    let searchable = normalize_title(&format!(
+        "{} {}",
+        article.title,
+        article.summary.as_deref().unwrap_or("")
+    ));
+    let matches = |term: &str| {
+        let term = normalize_title(term);
+        !term.is_empty() && format!(" {searchable} ").contains(&format!(" {term} "))
+    };
+
+    let focus_terms: &[(&str, &[&str])] = &[
+        (
+            "incidents",
+            &[
+                "incident",
+                "attack",
+                "breach",
+                "ransomware",
+                "vulnerability",
+                "exploit",
+                "zero day",
+                "outage",
+                "cve",
+            ],
+        ),
+        (
+            "releases",
+            &[
+                "release",
+                "released",
+                "launch",
+                "version",
+                "update",
+                "changelog",
+                "beta",
+            ],
+        ),
+        (
+            "research",
+            &[
+                "research",
+                "study",
+                "paper",
+                "benchmark",
+                "experiment",
+                "arxiv",
+                "dataset",
+            ],
+        ),
+        (
+            "guides",
+            &[
+                "tutorial",
+                "guide",
+                "walkthrough",
+                "best practices",
+                "how to",
+            ],
+        ),
+        (
+            "industry",
+            &[
+                "acquisition",
+                "funding",
+                "regulation",
+                "policy",
+                "partnership",
+                "market",
+                "company",
+            ],
+        ),
+    ];
+
+    let focus_hits = preferences
+        .focus_types
+        .iter()
+        .filter_map(|selected| {
+            focus_terms
+                .iter()
+                .find(|entry| entry.0 == selected.as_str())
+        })
+        .filter(|(_, terms)| terms.iter().any(|term| matches(term)))
+        .count()
+        .min(2);
+    let keyword_hits = preferences
+        .keywords
+        .iter()
+        .filter(|term| matches(term))
+        .count()
+        .min(3);
+    let excluded_hits = preferences
+        .excluded_keywords
+        .iter()
+        .filter(|term| matches(term))
+        .count()
+        .min(2);
+
+    (focus_hits as f64 * 0.045 + keyword_hits as f64 * 0.035 - excluded_hits as f64 * 0.12)
+        .clamp(-0.24, 0.15)
+}
+
+/// True when a daily/weekly channel is due: at least `period` hours since the
+/// last digest, and past `digest_hour` when configured (with a 24 h grace so
+/// a machine that was off still gets its digest).
+fn digest_due(channel: &ChannelRow) -> bool {
+    let period_hours: i64 = if channel.mode == "weekly" { 168 } else { 24 };
+    let now = time::OffsetDateTime::now_utc();
+    let age_hours = match &channel.last_digest_at {
+        Some(ts) => match crate::timeutil::parse_rfc3339(ts) {
+            Ok(t) => (now - t).whole_hours(),
+            Err(_) => period_hours,
+        },
+        None => period_hours,
+    };
+    if age_hours < period_hours {
+        return false;
+    }
+    match channel.digest_hour {
+        Some(h) => {
+            let h = h.clamp(0, 23) as u8;
+            now.hour() >= h || age_hours >= period_hours + 24
+        }
+        None => true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_send_digest(
+    store: &Store,
+    discord: Option<&DiscordClient>,
+    opts: &CycleOptions,
+    channel: &ChannelRow,
+    theme_rows: &HashMap<String, crate::store::ThemeRow>,
+    report: &mut CycleReport,
+) {
+    if !digest_due(channel) {
+        return;
+    }
+    let period_hours: i64 = if channel.mode == "weekly" { 168 } else { 24 };
+    let since = match &channel.last_digest_at {
+        Some(ts) => ts.clone(),
+        None => {
+            let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(period_hours);
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_else(|_| now_rfc3339())
+        }
+    };
+    let items = store
+        .recent_articles_for_theme(channel.theme_id.as_deref(), &since, 15)
+        .unwrap_or_default();
+
+    // Dry-run / preview: build the payload but consume nothing.
+    if opts.dry_run || discord.is_none() {
+        let theme_name = channel
+            .theme_id
+            .as_deref()
+            .and_then(|id| theme_rows.get(id))
+            .map(|t| t.name.as_str())
+            .unwrap_or("Tous les thèmes");
+        let color = channel
+            .theme_id
+            .as_deref()
+            .and_then(|id| theme_rows.get(id))
+            .and_then(|t| t.color_hex.as_deref());
+        let label = if channel.mode == "weekly" {
+            "Hebdomadaire"
+        } else {
+            "Quotidien"
+        };
+        let payload =
+            renderer::build_digest_payload(theme_name, color, &channel.name, label, &items);
+        report
+            .dry_run_payloads
+            .push(renderer::payload_json(&payload));
+        return;
+    }
+
+    let discord = discord.unwrap();
+    let theme_name = channel
+        .theme_id
+        .as_deref()
+        .and_then(|id| theme_rows.get(id))
+        .map(|t| t.name.as_str())
+        .unwrap_or("Tous les thèmes")
+        .to_string();
+    let color = channel
+        .theme_id
+        .as_deref()
+        .and_then(|id| theme_rows.get(id))
+        .and_then(|t| t.color_hex.as_deref());
+    let label = if channel.mode == "weekly" {
+        "Hebdomadaire"
+    } else {
+        "Quotidien"
+    };
+    let payload = renderer::build_digest_payload(&theme_name, color, &channel.name, label, &items);
+
+    // Synthetic url_hash per digest period → UNIQUE(url_hash, channel_id)
+    // guarantees at-most-once even across restarts.
+    let digest_key = format!("digest:{}:{}", channel.id, since);
+    let url_hash = dedup::url_hash(&digest_key);
+    let title = format!("Digest {theme_name} · {label}");
+    let begin = store.delivery_begin(
+        &url_hash,
+        &channel.id,
+        &title,
+        "specula://digest",
+        None,
+        Some("digest"),
+    );
+    let delivery_id = match begin {
+        Ok(Some(id)) => id,
+        Ok(None) => return, // already sent this period
+        Err(e) => {
+            report
+                .feeds_failed
+                .push((channel.id.clone(), redact_secrets(&e.to_string())));
+            return;
+        }
+    };
+
+    match discord.send_channel_message(&channel.id, &payload) {
+        Ok(msg) => {
+            let _ = store.delivery_confirm(delivery_id, &msg.id);
+            let mut updated = channel.clone();
+            updated.last_digest_at = Some(now_rfc3339());
+            let _ = store.upsert_channel(&updated);
+            report.sent.push(SentRecord {
+                channel_id: channel.id.clone(),
+                channel_name: channel.name.clone(),
+                title,
+                url: "specula://digest".into(),
+                message_id: Some(msg.id),
+                score: 0.0,
+                importance: "digest".into(),
+            });
+        }
+        Err(e) => {
+            let msg = redact_secrets(&e.to_string());
+            let _ = store.delivery_fail(delivery_id, &msg);
+            report.feeds_failed.push((channel.id.clone(), msg));
+        }
+    }
+}
+
+enum FetchOutcome {
+    NotModified,
+    Articles {
+        articles: Vec<Article>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+fn fetch_and_parse(feed: &FeedRow, http: &HttpClient) -> EngineResult<FetchOutcome> {
+    match http.fetch_feed(
+        &feed.feed_url,
+        feed.etag.as_deref(),
+        feed.last_modified.as_deref(),
+    )? {
+        crate::fetcher::FetchResult::NotModified => Ok(FetchOutcome::NotModified),
+        crate::fetcher::FetchResult::Body(body) => {
+            let text = decode_text(&body.bytes, body.charset.as_deref());
+            let articles = parser::parse_feed(&feed.feed_url, text.as_bytes())?;
+            Ok(FetchOutcome::Articles {
+                articles,
+                etag: body.etag,
+                last_modified: body.last_modified,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_article(
+    store: &Store,
+    feed: &FeedRow,
+    article: Article,
+    first_fetch: bool,
+    opts: &CycleOptions,
+    recent_norms: &mut Vec<String>,
+    candidates: &mut Vec<Candidate>,
+    report: &mut CycleReport,
+) {
+    let canonical_url = dedup::canonicalize_url(&article.url);
+    let url_hash = dedup::url_hash(&canonical_url);
+
+    match store.check_and_record_url(&url_hash, &canonical_url) {
+        Ok(true) => {}
+        Ok(false) => {
+            report.articles_duplicate_url += 1;
+            return;
+        }
+        Err(_) => return,
+    }
+
+    let title_norm = normalize_title(&article.title);
+    let title_dup = dedup::is_title_duplicate(&article.title, recent_norms);
+    if title_dup {
+        report.articles_duplicate_title += 1;
+    }
+
+    // Record the sighting regardless of send decision: dedup history and the
+    // similarity window need it. Anti-flood: on a feed's first fetch, articles
+    // are marked seen but never sent (unless send_backfill is enabled).
+    let _ = store.record_seen_article(&crate::store::SeenArticle {
+        url_hash: &url_hash,
+        canonical_url: &canonical_url,
+        title: &article.title,
+        title_norm: &title_norm,
+        feed_id: Some(&feed.id),
+        score: None,
+        importance: None,
+    });
+    // Feed the similarity window so later articles in the same batch are
+    // compared against this one too.
+    recent_norms.push(title_norm.clone());
+    report.articles_seen += 1;
+
+    if first_fetch && !opts.send_backfill {
+        return;
+    }
+    candidates.push(Candidate {
+        feed: feed.clone(),
+        article,
+        canonical_url,
+        url_hash,
+        source_count: 1,
+        source_ids: vec![feed.id.clone()],
+        related_sources: Vec::new(),
+    });
+}
+
+fn feed_matches_channel(feed: &FeedRow, channel: &ChannelRow) -> bool {
+    // An imported feed with no detected theme would otherwise reach no
+    // themed channel at all — deliver it everywhere rather than dropping it.
+    if feed.id.starts_with("import-") && feed.themes.is_empty() {
+        return true;
+    }
+    match &channel.theme_id {
+        Some(theme) => feed.themes.iter().any(|t| t == theme),
+        None => true,
+    }
+}
+
+fn window_start(hours: i64) -> String {
+    let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(hours);
+    dt.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| now_rfc3339())
+}

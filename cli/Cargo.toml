@@ -1,0 +1,12 @@
+[package]
+name = "specula-cli"
+description = "Specula CLI: manual cycle runner and catalog verification (dev tool)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+specula-engine.workspace = true
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"

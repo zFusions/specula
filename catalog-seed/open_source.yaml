@@ -1,0 +1,105 @@
+feeds:
+  - id: lwn-net
+    name: "LWN.net"
+    feed_url: "https://lwn.net/headlines/rss"
+    site_url: "https://lwn.net"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["kernel", "linux"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: phoronix
+    name: "Phoronix"
+    feed_url: "https://www.phoronix.com/rss.php"
+    site_url: "https://www.phoronix.com"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["linux", "hardware"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+  - id: its-foss
+    name: "It's FOSS"
+    feed_url: "https://itsfoss.com/feed/"
+    site_url: "https://itsfoss.com"
+    language: "en"
+    themes: ["open_source"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: omg-ubuntu
+    name: "OMG! Ubuntu"
+    feed_url: "https://www.omgubuntu.co.uk/feed"
+    site_url: "https://www.omgubuntu.co.uk"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["linux", "ubuntu"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: 9to5linux
+    name: "9to5Linux"
+    feed_url: "https://9to5linux.com/feed"
+    site_url: "https://9to5linux.com"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["linux"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+  - id: fedoramagazine
+    name: "Fedora Magazine"
+    feed_url: "https://fedoramagazine.org/feed/"
+    site_url: "https://fedoramagazine.org"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["fedora", "linux"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: the-register
+    name: "The Register"
+    feed_url: "https://www.theregister.com/headlines.atom"
+    site_url: "https://www.theregister.com"
+    language: "en"
+    themes: ["open_source", "development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 2
+    last_verified_at: "2026-11-17"
+
+  - id: redhat-blog
+    name: "Red Hat Blog"
+    feed_url: "https://www.redhat.com/en/blog/rss.xml"
+    site_url: "https://www.redhat.com/en/blog"
+    language: "en"
+    themes: ["open_source"]
+    subthemes: ["linux", "enterprise"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: ubuntu-blog
+    name: "Ubuntu Blog (Canonical)"
+    feed_url: "https://canonical.com/blog/feed"
+    site_url: "https://canonical.com/blog"
+    language: "en"
+    themes: ["open_source"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-27"

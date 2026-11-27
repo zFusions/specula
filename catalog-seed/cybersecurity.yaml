@@ -1,0 +1,168 @@
+feeds:
+  - id: krebs
+    name: "Krebs on Security"
+    feed_url: "https://krebsonsecurity.com/feed/"
+    site_url: "https://krebsonsecurity.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: the-hacker-news
+    name: "The Hacker News"
+    feed_url: "https://feeds.feedburner.com/TheHackersNews"
+    site_url: "https://thehackernews.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 4
+    last_verified_at: "2026-11-17"
+
+  - id: bleepingcomputer
+    name: "BleepingComputer"
+    feed_url: "https://www.bleepingcomputer.com/feed/"
+    site_url: "https://www.bleepingcomputer.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+  - id: securityweek
+    name: "SecurityWeek"
+    feed_url: "https://www.securityweek.com/feed/"
+    site_url: "https://www.securityweek.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: dark-reading
+    name: "Dark Reading"
+    feed_url: "https://www.darkreading.com/rss.xml"
+    site_url: "https://www.darkreading.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: the-record
+    name: "The Record (Recorded Future)"
+    feed_url: "https://therecord.media/feed"
+    site_url: "https://therecord.media"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 8
+    last_verified_at: "2026-11-17"
+
+  - id: cisa-advisories
+    name: "CISA Cybersecurity Advisories"
+    feed_url: "https://www.cisa.gov/cybersecurity-advisories/all.xml"
+    site_url: "https://www.cisa.gov/cybersecurity-advisories"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: security_bulletin
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: schneier-security
+    name: "Schneier on Security"
+    feed_url: "https://www.schneier.com/feed/"
+    site_url: "https://www.schneier.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: graham-cluley
+    name: "Graham Cluley"
+    feed_url: "https://www.grahamcluley.com/feed/"
+    site_url: "https://www.grahamcluley.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: dfir-report
+    name: "The DFIR Report"
+    feed_url: "https://thedfirreport.com/feed/"
+    site_url: "https://thedfirreport.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    subthemes: ["threat-intel", "ir"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: unit42
+    name: "Palo Alto Unit 42"
+    feed_url: "https://unit42.paloaltonetworks.com/feed/"
+    site_url: "https://unit42.paloaltonetworks.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 48
+    last_verified_at: "2026-11-17"
+
+  - id: project-zero
+    name: "Google Project Zero"
+    feed_url: "https://googleprojectzero.blogspot.com/feeds/posts/default"
+    site_url: "https://googleprojectzero.blogspot.com"
+    language: "en"
+    themes: ["cybersecurity"]
+    subthemes: ["0day", "research"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 336
+    last_verified_at: "2026-11-17"
+
+  - id: volexity
+    name: "Volexity"
+    feed_url: "https://www.volexity.com/feed/"
+    site_url: "https://www.volexity.com/blog"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: risky-biz
+    name: "Risky Business"
+    feed_url: "https://risky.biz/rss.xml"
+    site_url: "https://risky.biz"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-27"
+  - id: sans-isc
+    name: "SANS Internet Storm Center"
+    feed_url: "https://isc.sans.edu/rssfeed.xml"
+    site_url: "https://isc.sans.edu"
+    language: "en"
+    themes: ["cybersecurity"]
+    subthemes: ["threat-intel", "ioc"]
+    source_type: security_bulletin
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+

@@ -1,0 +1,133 @@
+feeds:
+  - id: hacker-news
+    name: "Hacker News"
+    feed_url: "https://news.ycombinator.com/rss"
+    site_url: "https://news.ycombinator.com"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 1
+    last_verified_at: "2026-11-17"
+
+  - id: lobsters
+    name: "Lobsters"
+    feed_url: "https://lobste.rs/rss"
+    site_url: "https://lobste.rs"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 2
+    last_verified_at: "2026-11-17"
+
+  - id: github-blog
+    name: "GitHub Blog"
+    feed_url: "https://github.blog/feed/"
+    site_url: "https://github.blog"
+    language: "en"
+    themes: ["development", "open_source"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: the-new-stack
+    name: "The New Stack"
+    feed_url: "https://thenewstack.io/feed/"
+    site_url: "https://thenewstack.io"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+  - id: smashing-magazine
+    name: "Smashing Magazine"
+    feed_url: "https://www.smashingmagazine.com/feed/"
+    site_url: "https://www.smashingmagazine.com"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: infoq
+    name: "InfoQ"
+    feed_url: "https://feed.infoq.com/"
+    site_url: "https://www.infoq.com"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+  - id: changelog
+    name: "Changelog"
+    feed_url: "https://changelog.com/feed"
+    site_url: "https://changelog.com"
+    language: "en"
+    themes: ["development"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: cloudflare-blog
+    name: "Cloudflare Blog"
+    feed_url: "https://blog.cloudflare.com/rss/"
+    site_url: "https://blog.cloudflare.com"
+    language: "en"
+    themes: ["development"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: nodejs-blog
+    name: "Node.js Blog"
+    feed_url: "https://nodejs.org/en/feed/blog.xml"
+    site_url: "https://nodejs.org/en/blog"
+    language: "en"
+    themes: ["development"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: rust-blog
+    name: "Rust Blog"
+    feed_url: "https://blog.rust-lang.org/feed.xml"
+    site_url: "https://blog.rust-lang.org"
+    language: "en"
+    themes: ["development"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: python-blog
+    name: "Python Insider"
+    feed_url: "https://blog.python.org/feeds/posts/default"
+    site_url: "https://blog.python.org"
+    language: "en"
+    themes: ["development"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 336
+    last_verified_at: "2026-11-17"
+
+  - id: react-blog
+    name: "React Blog"
+    feed_url: "https://react.dev/rss.xml"
+    site_url: "https://react.dev/blog"
+    language: "en"
+    themes: ["development"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 336
+    last_verified_at: "2026-11-17"
+

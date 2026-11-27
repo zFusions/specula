@@ -1,0 +1,21 @@
+@layer components {
+  .ambient-backdrop {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(110% 90% at 50% -30%, rgba(0, 71, 255, 0.07), transparent 58%),
+      radial-gradient(900px 640px at 100% 100%, rgba(0, 71, 255, 0.045), transparent 62%),
+      linear-gradient(180deg, var(--canvas) 0%, var(--canvas-deep) 100%);
+  }
+
+  .ambient-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    opacity: 0.14;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='0.5'/></svg>");
+  }
+}

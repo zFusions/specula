@@ -1,0 +1,77 @@
+name: specula-watch
+
+# Hosted watch: fetch feeds, score, dedup, post the digest to Discord.
+# Runs on GitHub's infrastructure — free, no server to maintain.
+#
+# Setup (see hosted/README.md):
+#   1. Fork this repo.
+#   2. Edit hosted/watch_preferences.json with your profile.
+#   3. Pick a delivery mode:
+#      a) Simple webhook: secret SPECULA_WEBHOOK_URL (one Discord channel).
+#      b) Full server: secrets SPECULA_BOT_TOKEN + SPECULA_GUILD_ID — the
+#         bot creates a "Specula" category with one channel per theme plus
+#         a weekly top-stories channel, then posts directly (no webhook).
+#   4. Enable Actions — the schedule below runs every 6 hours.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write # needed to persist specula.db between runs
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # Cache the embedded GGUF model (~1 GB, downloaded on first run).
+      - name: Cache local model
+        uses: actions/cache@v4
+        with:
+          path: xdg-data/specula/models
+          key: specula-model-${{ hashFiles('engine/src/local_llm.rs') }}
+          restore-keys: specula-model-
+
+      - name: Build CLI
+        run: cargo build --release -p specula-cli
+
+      - name: Import catalog feeds
+        run: ./target/release/specula import-catalog --dir catalog-seed --db hosted/specula.db
+
+      - name: Run one watch cycle
+        env:
+          XDG_DATA_HOME: ${{ github.workspace }}/xdg-data
+          SPECULA_WEBHOOK_URL: ${{ secrets.SPECULA_WEBHOOK_URL }}
+          SPECULA_BOT_TOKEN: ${{ secrets.SPECULA_BOT_TOKEN }}
+          SPECULA_GUILD_ID: ${{ secrets.SPECULA_GUILD_ID }}
+        run: |
+          if [ -n "$SPECULA_BOT_TOKEN" ] && [ -n "$SPECULA_GUILD_ID" ]; then
+            ./target/release/specula run-cycle \
+              --config hosted/config.toml \
+              --db hosted/specula.db \
+              --catalog-dir catalog-seed \
+              --prefs hosted/watch_preferences.json \
+              --provision
+          else
+            ./target/release/specula run-cycle \
+              --config hosted/config.toml \
+              --db hosted/specula.db \
+              --catalog-dir catalog-seed \
+              --prefs hosted/watch_preferences.json
+          fi
+
+      - name: Persist state (dedup DB)
+        run: |
+          git config user.name "specula-bot"
+          git config user.email "specula-bot@users.noreply.github.com"
+          git add -f hosted/specula.db hosted/specula.db-journal hosted/specula.db-wal hosted/specula.db-shm
+          git diff --cached --quiet || (git commit -m "watch state" && git push)

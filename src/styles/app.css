@@ -1,0 +1,57 @@
+@layer tokens, base, components, utilities;
+
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Manrope";
+  src: url("/assets/fonts/manrope.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@import "./tokens.css";
+@import "./base.css";
+@import "./components.css";
+@import "./motion.css";
+@import "./ambient.css";
+@import "./window.css";
+
+/* Pont Tailwind ↔ tokens Specula. */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--ground);
+  --color-surface: var(--surface-1);
+  --color-raised: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--edge);
+  --color-text: var(--fg);
+  --color-text-dim: var(--fg-2);
+  --color-text-faint: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+  --radius-control: var(--r-md);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}

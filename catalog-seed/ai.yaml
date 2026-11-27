@@ -1,0 +1,180 @@
+feeds:
+  - id: the-decoder
+    name: "The Decoder"
+    feed_url: "https://the-decoder.com/feed/"
+    site_url: "https://the-decoder.com"
+    language: "en"
+    themes: ["ai"]
+    subthemes: ["llm", "industry"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 8
+    last_verified_at: "2026-11-17"
+
+  - id: mit-tech-review-ai
+    name: "MIT Technology Review — AI"
+    feed_url: "https://www.technologyreview.com/topic/artificial-intelligence/feed"
+    site_url: "https://www.technologyreview.com/topic/artificial-intelligence"
+    language: "en"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: verge-ai
+    name: "The Verge — AI"
+    feed_url: "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"
+    site_url: "https://www.theverge.com/ai-artificial-intelligence"
+    language: "en"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-11-17"
+
+  - id: ars-technica-ai
+    name: "Ars Technica — AI"
+    feed_url: "https://arstechnica.com/ai/feed/"
+    site_url: "https://arstechnica.com/ai"
+    language: "en"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: openai-news
+    name: "OpenAI News"
+    feed_url: "https://openai.com/news/rss.xml"
+    site_url: "https://openai.com/news"
+    language: "en"
+    themes: ["ai"]
+    subthemes: ["releases", "research"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-27"
+
+  - id: deepmind-blog
+    name: "Google DeepMind Blog"
+    feed_url: "https://deepmind.google/blog/rss.xml"
+    site_url: "https://deepmind.google/blog"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: google-ai-blog
+    name: "Google AI Blog"
+    feed_url: "https://blog.google/technology/ai/rss/"
+    site_url: "https://blog.google/technology/ai"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 48
+    last_verified_at: "2026-11-17"
+
+  - id: huggingface-blog
+    name: "Hugging Face Blog"
+    feed_url: "https://huggingface.co/blog/feed.xml"
+    site_url: "https://huggingface.co/blog"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 48
+    last_verified_at: "2026-11-17"
+
+  - id: import-ai
+    name: "Import AI (Jack Clark)"
+    feed_url: "https://importai.substack.com/feed"
+    site_url: "https://importai.substack.com"
+    language: "en"
+    themes: ["ai"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: latent-space
+    name: "Latent Space"
+    feed_url: "https://www.latent.space/feed"
+    site_url: "https://www.latent.space"
+    language: "en"
+    themes: ["ai"]
+    source_type: researcher
+    trust_level: 2
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: interconnects
+    name: "Interconnects (Nathan Lambert)"
+    feed_url: "https://www.interconnects.ai/feed"
+    site_url: "https://www.interconnects.ai"
+    language: "en"
+    themes: ["ai"]
+    source_type: researcher
+    trust_level: 3
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-17"
+
+  - id: techcrunch-ai
+    name: "TechCrunch — AI"
+    feed_url: "https://techcrunch.com/category/artificial-intelligence/feed/"
+    site_url: "https://techcrunch.com/category/artificial-intelligence"
+    language: "en"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-11-17"
+
+
+  - id: arxiv-ai
+    name: "arXiv — Artificial Intelligence"
+    feed_url: "https://export.arxiv.org/rss/cs.AI"
+    site_url: "https://arxiv.org/list/cs.AI/recent"
+    language: "en"
+    themes: ["ai"]
+    subthemes: ["research"]
+    source_type: security_bulletin
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-17"
+
+  - id: simon-willison
+    name: "Simon Willison"
+    feed_url: "https://simonwillison.net/atom/everything/"
+    site_url: "https://simonwillison.net"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-11-27"
+
+  - id: one-useful-thing
+    name: "One Useful Thing (Ethan Mollick)"
+    feed_url: "https://www.oneusefulthing.org/feed"
+    site_url: "https://www.oneusefulthing.org"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-27"
+
+  - id: ai-snake-oil
+    name: "AI Snake Oil"
+    feed_url: "https://www.aisnakeoil.com/feed"
+    site_url: "https://www.aisnakeoil.com"
+    language: "en"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 168
+    last_verified_at: "2026-11-27"

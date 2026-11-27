@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "oh-no-my-contributor": {
+      "source": "zFusions/oh-no-my-contributor",
+      "commit": "f237b96ff35c84f13b621253a8acef4f7032c8e3",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "092e35a16a9eccec9f2e7548ec80020976934f8dc8926c0d70bf7a92501d7608"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# Hosted watch configuration — used by `specula run-cycle` on CI runners.
+# The desktop app writes its own config.toml; this file is the headless one.
+
+config_version = 1
+
+[engine]
+# First fetch marks everything seen without sending (no flood on day one).
+send_backfill = false
+fetch_interval_minutes = 360
+max_article_age_hours = 48.0
+retention_days = 90
+dedup_window_hours = 168
+language = "fr"
+# The embedded GGUF model (gemma3-1b, ~1 GB) is downloaded once into
+# $XDG_DATA_HOME/specula/models and cached by GitHub Actions between runs.
+# It powers the LLM relevance verdict (RELEVANT: oui/non) and the FR digest.
+ollama_enabled = true
+
+[discord]
+# Delivery goes through the SPECULA_WEBHOOK_URL secret, not guild channels.

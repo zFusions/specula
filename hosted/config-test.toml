@@ -1,0 +1,12 @@
+config_version = 1
+
+[engine]
+send_backfill = true
+fetch_interval_minutes = 360
+max_article_age_hours = 48.0
+retention_days = 90
+dedup_window_hours = 168
+language = "fr"
+ollama_enabled = false
+
+[discord]
