@@ -1,7 +1,8 @@
 {
+  "_comment": "Example profile for hosted watch. Edit before forking: keywords = topics you want, excluded_keywords = topics to avoid, volume = essential|balanced|complete, focus_types = incidents|releases|research|guides|industry.",
   "focus_types": ["incidents", "releases"],
-  "keywords": [],
-  "excluded_keywords": [],
+  "keywords": ["cybersecurity", "artificial intelligence", "open source"],
+  "excluded_keywords": ["crypto", "gaming", "celebrity"],
   "volume": "balanced",
   "notes": ""
 }
