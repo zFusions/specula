@@ -4265,7 +4265,6 @@ dependencies = [
 name = "specula-engine"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "encoding_rs",
  "feed-rs",
  "httpdate",

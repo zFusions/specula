@@ -24,6 +24,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      # src-tauri's generate_context!() requires ../dist to exist.
+      - run: npm run build
+      # keyring (src-tauri) links against glib/dbus on Linux.
+      - name: Install Linux system deps
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -56,3 +67,6 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # llama-cpp-sys compiles llama.cpp with std::filesystem, which
+          # requires macOS 10.15+; the default deployment target is lower.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
