@@ -22,6 +22,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # See bundle job: llama.cpp needs macOS 10.15+ deployment target.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,10 +34,14 @@ jobs:
       - run: npm ci
       # src-tauri's generate_context!() requires ../dist to exist.
       - run: npm run build
-      # keyring (src-tauri) links against glib/dbus on Linux.
+      # src-tauri links the full Tauri/Linux stack (webkit2gtk, gtk3, ayatana).
       - name: Install Linux system deps
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libdbus-1-dev pkg-config
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          libwebkit2gtk-4.1-dev build-essential curl wget file
+          libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          libglib2.0-dev libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -53,6 +60,11 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # llama-cpp-sys compiles llama.cpp with std::filesystem, which
+      # requires macOS 10.15+; the runner's default target is lower.
+      # Job-level so it reaches every cargo/cc invocation in the job.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,6 +79,3 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # llama-cpp-sys compiles llama.cpp with std::filesystem, which
-          # requires macOS 10.15+; the default deployment target is lower.
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
