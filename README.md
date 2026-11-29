@@ -32,9 +32,8 @@ Specula tourne sur ta machine : les flux sont fetchés localement, la déduplica
 Télécharge l'installateur Windows depuis les
 [releases](https://github.com/zFusions/specula/releases) et suis le guide
 complet **[docs/SETUP.md](docs/SETUP.md)** : installation, création du bot
-Discord, branchement au serveur, boutons de feedback via Cloudflare
-Worker, et veille 24/7. Vingt minutes la première fois, ensuite tout est
-automatique.
+Discord, branchement au serveur, et veille 24/7. Une quinzaine de minutes
+la première fois, ensuite tout est automatique.
 
 ## Démarrage rapide (développement)
 
