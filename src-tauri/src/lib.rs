@@ -639,6 +639,7 @@ async fn provision_guild(
             .collect();
         let mut names: Vec<String> = wanted.iter().map(|(_, n)| n.clone()).collect();
         names.push("tops-de-la-semaine".into());
+        names.push("tops-du-jour".into());
         let channels = client
             .ensure_channels(&guild_id, &category, &names)
             .map_err(|e| e.to_string())?;
@@ -677,7 +678,8 @@ async fn provision_guild(
             }));
         }
 
-        // Weekly "best of" channel: top articles of the week, all themes.
+        // Weekly "best of" channel: top articles of the week, all themes,
+        // sent Monday ~13:00 local (digest_hour is UTC).
         let (top_id, _) = channels
             .get(wanted.len())
             .expect("weekly channel aligned with names");
@@ -697,7 +699,7 @@ async fn provision_guild(
                 min_score: 0.0,
                 max_articles_per_cycle: 10,
                 max_article_age_hours: 168.0,
-                digest_hour: Some(8),
+                digest_hour: Some(12),
                 ping_role_id: None,
                 ping_user_id: None,
                 ping_min_importance: "critical".into(),
@@ -708,6 +710,41 @@ async fn provision_guild(
         created.push(serde_json::json!({
             "id": top_id,
             "name": top_name,
+            "theme_id": serde_json::Value::Null,
+        }));
+
+        // Daily "best of" channel: everything delivered in the last 24 h,
+        // sent every day ~13:00 local (digest_hour is UTC).
+        let (day_id, _) = channels
+            .get(wanted.len() + 1)
+            .expect("daily channel aligned with names");
+        let day_name = "tops-du-jour";
+        store
+            .delete_channel_named(&guild_id, day_name)
+            .map_err(|e| e.to_string())?;
+        store
+            .upsert_channel(&ChannelRow {
+                id: day_id.clone(),
+                guild_id: guild_id.clone(),
+                name: day_name.into(),
+                theme_id: None,
+                category_id: Some(category.clone()),
+                mode: "daily".into(),
+                template: "standard".into(),
+                min_score: 0.0,
+                max_articles_per_cycle: 15,
+                max_article_age_hours: 48.0,
+                digest_hour: Some(12),
+                ping_role_id: None,
+                ping_user_id: None,
+                ping_min_importance: "critical".into(),
+                enabled: true,
+                last_digest_at: None,
+            })
+            .map_err(|e| e.to_string())?;
+        created.push(serde_json::json!({
+            "id": day_id,
+            "name": day_name,
             "theme_id": serde_json::Value::Null,
         }));
         let _ = app.emit("channels-changed", ());

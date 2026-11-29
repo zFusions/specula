@@ -626,6 +626,14 @@ fn digest_due(channel: &ChannelRow) -> bool {
     if age_hours < period_hours {
         return false;
     }
+    // Weekly digests land on Monday; the +24 h grace still lets a missed
+    // Monday send on the following day rather than dropping the week.
+    if channel.mode == "weekly"
+        && now.weekday() != time::Weekday::Monday
+        && age_hours < period_hours + 24
+    {
+        return false;
+    }
     match channel.digest_hour {
         Some(h) => {
             let h = h.clamp(0, 23) as u8;
@@ -660,12 +668,13 @@ fn maybe_send_digest(
     // surfaces what passed scoring and the relevance judge. Each entry
     // reuses the "why it matters" note captured at delivery time: no
     // second LLM pass needed.
+    let cap = if channel.mode == "daily" { 15 } else { 10 };
     let candidates = store
-        .recent_delivered_articles(channel.theme_id.as_deref(), &since, 30)
+        .recent_delivered_articles(channel.theme_id.as_deref(), &since, 60)
         .unwrap_or_default();
     let digest_items: Vec<renderer::DigestItem> = candidates
         .iter()
-        .take(10)
+        .take(cap)
         .map(|a| digest_item(a, a.digest_note.clone()))
         .collect();
 

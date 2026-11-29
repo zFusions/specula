@@ -397,6 +397,7 @@ fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> Res
         .collect();
     let mut names: Vec<String> = wanted.iter().map(|(_, n)| n.clone()).collect();
     names.push("tops-de-la-semaine".into());
+    names.push("tops-du-jour".into());
     let channels = client.ensure_channels(guild_id, &category, &names)?;
 
     let mut iter = channels.into_iter();
@@ -424,7 +425,8 @@ fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> Res
         eprintln!("channel ready: #{chan_name} ({channel_id})");
     }
 
-    // Weekly "best of" channel: all themes, top articles of the week.
+    // Weekly "best of" channel: all themes, top articles of the week,
+    // sent Monday ~13:00 local (digest_hour is UTC).
     let top_name = "tops-de-la-semaine";
     let (top_id, _) = iter.next().expect("weekly channel aligned");
     store.delete_channel_named(guild_id, top_name)?;
@@ -433,13 +435,13 @@ fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> Res
         guild_id: guild_id.to_string(),
         name: top_name.into(),
         theme_id: None,
-        category_id: Some(category),
+        category_id: Some(category.clone()),
         mode: "weekly".into(),
         template: "standard".into(),
         min_score: 0.0,
         max_articles_per_cycle: 10,
         max_article_age_hours: 48.0,
-        digest_hour: Some(8),
+        digest_hour: Some(12),
         ping_role_id: None,
         ping_user_id: None,
         ping_min_importance: "critical".into(),
@@ -447,5 +449,30 @@ fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> Res
         last_digest_at: None,
     })?;
     eprintln!("weekly channel ready: #{top_name} ({top_id})");
+
+    // Daily "best of" channel: all themes, everything delivered in the
+    // last 24 h, sent every day ~13:00 local (digest_hour is UTC).
+    let day_name = "tops-du-jour";
+    let (day_id, _) = iter.next().expect("daily channel aligned");
+    store.delete_channel_named(guild_id, day_name)?;
+    store.upsert_channel(&ChannelRow {
+        id: day_id.clone(),
+        guild_id: guild_id.to_string(),
+        name: day_name.into(),
+        theme_id: None,
+        category_id: Some(category),
+        mode: "daily".into(),
+        template: "standard".into(),
+        min_score: 0.0,
+        max_articles_per_cycle: 15,
+        max_article_age_hours: 48.0,
+        digest_hour: Some(12),
+        ping_role_id: None,
+        ping_user_id: None,
+        ping_min_importance: "critical".into(),
+        enabled: true,
+        last_digest_at: None,
+    })?;
+    eprintln!("daily channel ready: #{day_name} ({day_id})");
     Ok(())
 }

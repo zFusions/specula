@@ -296,7 +296,7 @@ pub fn build_digest_payload(
     items: &[DigestItem],
 ) -> DiscordPayload {
     let mut fields: Vec<EmbedField> = Vec::new();
-    for it in items.iter().take(12) {
+    for it in items.iter().take(15) {
         let marker = match it.importance.as_str() {
             "critical" => "🔴 ",
             "high" => "🟠 ",
