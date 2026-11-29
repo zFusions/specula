@@ -160,6 +160,62 @@ fn channel_creation_is_idempotent() {
 }
 
 #[test]
+fn ensure_channels_consolidates_duplicate_categories() {
+    // Two "Specula" categories (orphans from an old bug), each holding a
+    // same-named channel. Provisioning must converge on ONE category,
+    // reuse/move channels instead of recreating them, and drop empty dups.
+    #[derive(Clone)]
+    struct State {
+        channels: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+    let state = State {
+        channels: Arc::new(Mutex::new(vec![
+            serde_json::json!({"id":"cat1","name":"Specula","type":4}),
+            serde_json::json!({"id":"cat2","name":"Specula","type":4}),
+            serde_json::json!({"id":"ch-a","name":"cybersécurité","type":0,"parent_id":"cat1","last_message_id":null}),
+            serde_json::json!({"id":"ch-b","name":"cybersécurité","type":0,"parent_id":"cat2","last_message_id":"m1"}),
+        ])),
+    };
+    let st = state.clone();
+    let handler: Handler = Arc::new(move |req| {
+        if req.method == "GET" && req.path == "/guilds/g1/channels" {
+            let list = st.channels.lock().unwrap().clone();
+            MockResponse::json(200, &serde_json::to_string(&list).unwrap())
+        } else if req.method == "PATCH" && req.path.starts_with("/channels/") {
+            MockResponse::json(200, "{}")
+        } else if req.method == "DELETE" && req.path.starts_with("/channels/") {
+            let id = req.path.trim_start_matches("/channels/");
+            st.channels
+                .lock()
+                .unwrap()
+                .retain(|c| c["id"].as_str() != Some(id));
+            MockResponse::json(200, "{}")
+        } else if req.method == "POST" && req.path == "/guilds/g1/channels" {
+            MockResponse::json(200, r#"{"id":"unexpected","type":0}"#)
+        } else {
+            MockResponse::json(404, "{}")
+        }
+    });
+    let server = MockServer::start(handler);
+    let client = DiscordClient::for_testing("tok", &server.addr).unwrap();
+
+    // cat2 holds a child already? Both hold one — tie goes to the later
+    // max. Either way ONE category is picked and reused consistently.
+    let cat = client.ensure_category("g1", "Specula").unwrap();
+    assert!(cat == "cat1" || cat == "cat2");
+
+    let id = client.ensure_channel("g1", &cat, "Cybersécurité").unwrap();
+    // The channel under the canonical category is reused — never recreated.
+    assert!(id == "ch-a" || id == "ch-b");
+    let posts = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/guilds/g1/channels")
+        .count();
+    assert_eq!(posts, 0, "no duplicate channel may be created");
+}
+
+#[test]
 fn sends_authorization_header() {
     let seen = Arc::new(Mutex::new(None::<String>));
     let s = seen.clone();

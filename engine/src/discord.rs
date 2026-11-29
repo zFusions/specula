@@ -96,10 +96,33 @@ impl DiscordClient {
         Ok(serde_json::from_value(v).unwrap_or_default())
     }
 
-    /// Find or create a category (type 4). Idempotent by name.
+    /// Find or create a category (type 4). Idempotent by name. When several
+    /// same-named categories exist (leftovers from older provisioning bugs),
+    /// pick the one already holding the most text channels so every run
+    /// converges on a single category instead of bouncing between them.
     pub fn ensure_category(&self, guild_id: &str, name: &str) -> EngineResult<String> {
         let channels = self.list_guild_channels(guild_id)?;
-        if let Some(id) = find_channel(&channels, name, 4) {
+        let wanted = discord_channel_name(name);
+        let best = channels
+            .iter()
+            .filter(|c| {
+                c["type"].as_i64() == Some(4)
+                    && c["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .eq_ignore_ascii_case(&wanted)
+            })
+            .max_by_key(|cat| {
+                let id = cat["id"].as_str().unwrap_or("");
+                channels
+                    .iter()
+                    .filter(|c| {
+                        c["type"].as_i64() == Some(0) && c["parent_id"].as_str() == Some(id)
+                    })
+                    .count()
+            })
+            .and_then(|c| c["id"].as_str().map(str::to_string));
+        if let Some(id) = best {
             return Ok(id);
         }
         let body = json!({ "name": name, "type": 4 });
@@ -107,38 +130,29 @@ impl DiscordClient {
         Ok(v["id"].as_str().unwrap_or_default().to_string())
     }
 
-    /// Find or create a text channel (type 0) under a category. Idempotent by
-    /// name + parent. Discord lowercases channel names.
+    /// Find or create a text channel (type 0) under a category. Idempotent:
+    /// reuses a same-named Specula channel even when it sits under a
+    /// duplicate category, moving it into place instead of recreating it.
     pub fn ensure_channel(
         &self,
         guild_id: &str,
         category_id: &str,
         name: &str,
     ) -> EngineResult<String> {
-        let channels = self.list_guild_channels(guild_id)?;
-        let wanted = discord_channel_name(name);
-        if let Some(id) = channels.iter().find_map(|c| {
-            let is_text = c["type"].as_i64() == Some(0);
-            let parent = c["parent_id"].as_str().unwrap_or("");
-            let cname = c["name"].as_str().unwrap_or("");
-            (is_text && parent == category_id && cname.eq_ignore_ascii_case(&wanted))
-                .then(|| c["id"].as_str().unwrap_or_default().to_string())
-        }) {
-            return Ok(id);
-        }
-        let body = json!({
-            "name": wanted,
-            "type": 0,
-            "parent_id": category_id,
-        });
-        let v = self.request("POST", &format!("/guilds/{guild_id}/channels"), Some(&body))?;
-        Ok(v["id"].as_str().unwrap_or_default().to_string())
+        Ok(self
+            .ensure_channels(guild_id, category_id, &[name.to_string()])?
+            .remove(0)
+            .0)
     }
 
     /// Batch variant of [`ensure_channel`]: lists guild channels ONCE, then
     /// creates only the missing ones. Returns `(channel_id, requested_name)`
     /// aligned with `names`. Provisioning N themes costs ~N+2 API calls
     /// instead of ~2N+1 — matters because every call is rate-limit gated.
+    ///
+    /// Dedup is guild-wide, not parent-scoped: Specula channels left under
+    /// duplicate "Specula" categories are moved into `category_id` rather
+    /// than recreated, and empty duplicates are deleted.
     pub fn ensure_channels(
         &self,
         guild_id: &str,
@@ -146,18 +160,70 @@ impl DiscordClient {
         names: &[String],
     ) -> EngineResult<Vec<(String, String)>> {
         let mut channels = self.list_guild_channels(guild_id)?;
+        // Names of every category sharing the target's name ("Specula") —
+        // duplicates included, so orphaned Specula channels are recognized
+        // as ours and consolidated instead of duplicated.
+        let target_cat = channels
+            .iter()
+            .find(|c| c["id"].as_str() == Some(category_id) && c["type"].as_i64() == Some(4))
+            .and_then(|c| c["name"].as_str())
+            .map(discord_channel_name)
+            .unwrap_or_else(|| "specula".into());
+        let specula_parents: std::collections::HashSet<String> = channels
+            .iter()
+            .filter(|p| {
+                p["type"].as_i64() == Some(4)
+                    && discord_channel_name(p["name"].as_str().unwrap_or(""))
+                        .eq_ignore_ascii_case(&target_cat)
+            })
+            .filter_map(|p| p["id"].as_str().map(str::to_string))
+            .collect();
+
         let mut out = Vec::with_capacity(names.len());
         for name in names {
             let wanted = discord_channel_name(name);
-            let existing = channels.iter().find_map(|c| {
-                let is_text = c["type"].as_i64() == Some(0);
-                let parent = c["parent_id"].as_str().unwrap_or("");
-                let cname = c["name"].as_str().unwrap_or("");
-                (is_text && parent == category_id && cname.eq_ignore_ascii_case(&wanted))
-                    .then(|| c["id"].as_str().unwrap_or_default().to_string())
-            });
-            let id = match existing {
-                Some(id) => id,
+            let matches: Vec<usize> = channels
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| {
+                    let is_text = c["type"].as_i64() == Some(0);
+                    let parent = c["parent_id"].as_str().unwrap_or("");
+                    let cname = c["name"].as_str().unwrap_or("");
+                    (is_text
+                        && specula_parents.contains(parent)
+                        && cname.eq_ignore_ascii_case(&wanted))
+                    .then_some(i)
+                })
+                .collect();
+
+            // Prefer a channel already under the target category; otherwise
+            // take the first Specula match and move it into place.
+            let chosen = matches
+                .iter()
+                .copied()
+                .find(|&i| channels[i]["parent_id"].as_str() == Some(category_id))
+                .or_else(|| matches.first().copied());
+
+            let id = match chosen {
+                Some(i) => {
+                    let id = channels[i]["id"].as_str().unwrap_or_default().to_string();
+                    if channels[i]["parent_id"].as_str() != Some(category_id) {
+                        self.move_channel(&id, category_id)?;
+                        channels[i]["parent_id"] = json!(category_id);
+                    }
+                    // Empty duplicates under other Specula categories are
+                    // deleted; ones with messages are left for manual
+                    // cleanup (deleting history is not our call).
+                    for &j in matches.iter().filter(|&&j| j != i) {
+                        let dup_id = channels[j]["id"].as_str().unwrap_or_default().to_string();
+                        if channels[j]["last_message_id"].is_null() {
+                            if let Err(e) = self.delete_channel(&dup_id) {
+                                tracing::warn!(channel = %dup_id, error = %e, "dup channel cleanup failed");
+                            }
+                        }
+                    }
+                    id
+                }
                 None => {
                     let body = json!({
                         "name": wanted,
@@ -176,6 +242,13 @@ impl DiscordClient {
             out.push((id, name.clone()));
         }
         Ok(out)
+    }
+
+    /// Move a channel under another category (PATCH parent_id).
+    fn move_channel(&self, channel_id: &str, category_id: &str) -> EngineResult<()> {
+        let body = json!({ "parent_id": category_id });
+        self.request("PATCH", &format!("/channels/{channel_id}"), Some(&body))?;
+        Ok(())
     }
 
     /// Delete a channel message (204 on success). Used to drain the
@@ -325,21 +398,6 @@ pub fn discord_channel_name(name: &str) -> String {
         .collect::<String>()
         .trim_matches('-')
         .to_string()
-}
-
-fn find_channel(channels: &[Value], name: &str, channel_type: i64) -> Option<String> {
-    let wanted = discord_channel_name(name);
-    channels.iter().find_map(|c| {
-        // Case-insensitive: Discord preserves case on category names but
-        // returns text channel names lowercased — a strict compare would
-        // miss the category and re-provision everything under a new one.
-        (c["type"].as_i64() == Some(channel_type)
-            && c["name"]
-                .as_str()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(&wanted))
-        .then(|| c["id"].as_str().unwrap_or_default().to_string())
-    })
 }
 
 /// Outcome of one HTTP attempt: Ok(Value) success, Err(Duration) = wait & retry.
