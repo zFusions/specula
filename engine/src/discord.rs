@@ -121,7 +121,7 @@ impl DiscordClient {
             let is_text = c["type"].as_i64() == Some(0);
             let parent = c["parent_id"].as_str().unwrap_or("");
             let cname = c["name"].as_str().unwrap_or("");
-            (is_text && parent == category_id && cname == wanted)
+            (is_text && parent == category_id && cname.eq_ignore_ascii_case(&wanted))
                 .then(|| c["id"].as_str().unwrap_or_default().to_string())
         }) {
             return Ok(id);
@@ -153,7 +153,7 @@ impl DiscordClient {
                 let is_text = c["type"].as_i64() == Some(0);
                 let parent = c["parent_id"].as_str().unwrap_or("");
                 let cname = c["name"].as_str().unwrap_or("");
-                (is_text && parent == category_id && cname == wanted)
+                (is_text && parent == category_id && cname.eq_ignore_ascii_case(&wanted))
                     .then(|| c["id"].as_str().unwrap_or_default().to_string())
             });
             let id = match existing {
@@ -319,8 +319,15 @@ pub fn discord_channel_name(name: &str) -> String {
 fn find_channel(channels: &[Value], name: &str, channel_type: i64) -> Option<String> {
     let wanted = discord_channel_name(name);
     channels.iter().find_map(|c| {
-        (c["type"].as_i64() == Some(channel_type) && c["name"].as_str().unwrap_or("") == wanted)
-            .then(|| c["id"].as_str().unwrap_or_default().to_string())
+        // Case-insensitive: Discord preserves case on category names but
+        // returns text channel names lowercased — a strict compare would
+        // miss the category and re-provision everything under a new one.
+        (c["type"].as_i64() == Some(channel_type)
+            && c["name"]
+                .as_str()
+                .unwrap_or("")
+                .eq_ignore_ascii_case(&wanted))
+        .then(|| c["id"].as_str().unwrap_or_default().to_string())
     })
 }
 
