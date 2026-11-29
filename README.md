@@ -27,7 +27,16 @@ Specula tourne sur ta machine : les flux sont fetchés localement, la déduplica
 | Secrets | `keyring` (Credential Manager / Keychain / Secret Service) |
 | LLM optionnel | Ollama local |
 
-## Démarrage rapide
+## Installation
+
+Télécharge l'installateur Windows depuis les
+[releases](https://github.com/zFusions/specula/releases) et suis le guide
+complet **[docs/SETUP.md](docs/SETUP.md)** : installation, création du bot
+Discord, branchement au serveur, boutons de feedback via Cloudflare
+Worker, et veille 24/7. Vingt minutes la première fois, ensuite tout est
+automatique.
+
+## Démarrage rapide (développement)
 
 ```bash
 # Prérequis : Rust (stable), Node 20+, WebView2 (Windows, préinstallé)
@@ -55,7 +64,8 @@ npm run open:app         # relance l’exe après build
 
 Le bot a besoin de : `Send Messages`, `Embed Links`, `Manage Channels`, `View Channels`, et `Mention Everyone` **uniquement** si tu utilises les pings de rôle sur articles critiques (sinon le rôle doit être mentionnable).
 
-Voir `docs/BOT_GUIDE.md` pour le guide complet.
+Voir `docs/SETUP.md` pour l'installation complète de A à Z, et
+`docs/BOT_GUIDE.md` pour le guide bot Discord dans le détail.
 
 ## Structure
 
@@ -66,7 +76,7 @@ cli/           # specula-cli : run-cycle, import-catalog, verify-catalog, send-t
 src-tauri/     # shell Tauri : commandes IPC, scheduler, tray, autostart
 src/           # frontend React
 catalog-seed/  # catalogue YAML embarqué (devient specula-catalog au jalon 5)
-docs/          # ARCHITECTURE.md (vivant), BOT_GUIDE.md, CATALOG.md
+docs/          # SETUP.md (install A→Z), ARCHITECTURE.md (vivant), BOT_GUIDE.md, CATALOG.md
 ```
 
 ## Développement
