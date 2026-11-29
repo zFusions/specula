@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# The bundle job publishes GitHub Releases on tag pushes.
+permissions:
+  contents: write
+
 jobs:
   frontend:
     runs-on: ubuntu-latest
