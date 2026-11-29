@@ -32,7 +32,19 @@ Ouvre l'URL générée et choisis ton serveur de test.
 
 Le premier fetch de chaque flux marque tous les articles comme vus **sans les envoyer** (anti-flood). Le second cycle envoie normalement. Pour désactiver : `engine.send_backfill = true` dans `config.toml` (déconseillé — flood garanti).
 
-## 5. Dépannage
+## 5. Donner du feedback sur les articles
+
+Sur chaque embed Specula dans Discord :
+
+- **👍** = article pertinent
+- **👎** = article non pertinent
+- **Répondre** à l'embed avec un commentaire = preciser pourquoi (surtout utile avec 👎)
+
+À chaque cycle de veille, Specula relit les ~50 derniers messages de chaque salon et intègre ces retours : les thèmes moins aimés voient leur score baisser, et les commentaires récents sont donnés au modèle local qui affine son verdict de pertinence. Aucun bouton ni connexion permanente nécessaire — ça marche aussi en veille hébergée (GitHub Actions).
+
+Limites connues : retirer une réaction après coup ne retire pas le feedback déjà enregistré ; seuls les ~50 derniers messages par salon sont scannés à chaque cycle.
+
+## 6. Dépannage
 
 | Symptôme | Cause probable | Fix |
 |---|---|---|

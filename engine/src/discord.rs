@@ -200,6 +200,40 @@ impl DiscordClient {
         })
     }
 
+    /// Recent channel messages (newest first) as raw Discord objects.
+    pub fn list_channel_messages(&self, channel_id: &str, limit: u32) -> EngineResult<Vec<Value>> {
+        let v = self.request(
+            "GET",
+            &format!("/channels/{channel_id}/messages?limit={limit}"),
+            None,
+        )?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Non-bot user ids who reacted with `emoji` (URL-encoded unicode, e.g.
+    /// "%F0%9F%91%8D" for 👍) on a message.
+    pub fn reaction_users(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> EngineResult<Vec<String>> {
+        let v = self.request(
+            "GET",
+            &format!("/channels/{channel_id}/messages/{message_id}/reactions/{emoji}?limit=100"),
+            None,
+        )?;
+        Ok(v.as_array()
+            .map(|users| {
+                users
+                    .iter()
+                    .filter(|u| u["bot"].as_bool() != Some(true))
+                    .filter_map(|u| u["id"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// Webhook-only client for testing before a guild exists: no token needed.
     /// `allow_private` permits http://127.0.0.1 mock servers — dev/test only.
     pub fn for_webhook(allow_private: bool) -> EngineResult<Self> {

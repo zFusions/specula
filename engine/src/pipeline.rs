@@ -135,6 +135,13 @@ pub fn run_cycle(
         .collect();
     let theme_rows: HashMap<String, crate::store::ThemeRow> =
         themes.into_iter().map(|t| (t.id.clone(), t)).collect();
+    if let Some(dc) = discord {
+        let n = crate::feedback::collect(store, dc, &channels);
+        if n > 0 {
+            emit(&format!("feedback Discord : {n} retours intégrés"));
+        }
+    }
+    let feedback_notes = store.recent_feedback_notes(12).unwrap_or_default();
     let feedback_deltas = store.theme_feedback_deltas().unwrap_or_default();
     let interest_answers = store.interest_answers_by_theme().unwrap_or_default();
     let watch_preferences = store.watch_preferences().unwrap_or_default();
@@ -243,9 +250,13 @@ pub fn run_cycle(
                       theme: Option<crate::ollama::ThemeContext>|
      -> crate::ollama::ArticleDigest {
         match &ollama {
-            Some(client) => {
-                client.digest_article_for(article, feed_name, &watch_preferences, theme)
-            }
+            Some(client) => client.digest_article_for(
+                article,
+                feed_name,
+                &watch_preferences,
+                theme,
+                &feedback_notes,
+            ),
             None => crate::ollama::extractive_digest(article, feed_name),
         }
     };

@@ -371,6 +371,13 @@ impl Store {
                 params![7, now_rfc3339()],
             )?;
         }
+        if current < 8 {
+            conn.execute_batch(MIGRATION_V8)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![8, now_rfc3339()],
+            )?;
+        }
         Ok(())
     }
 
@@ -1248,6 +1255,56 @@ impl Store {
         Ok(())
     }
 
+    /// Upsert feedback collected from Discord reactions/replies. `feedback`
+    /// may be None when only a comment is provided: a fresh row then defaults
+    /// to 'noise' (replying to an embed is a negative signal in practice),
+    /// while an existing row keeps its rating.
+    pub fn record_article_feedback(
+        &self,
+        article_url: &str,
+        feedback: Option<&str>,
+        comment: Option<&str>,
+    ) -> EngineResult<()> {
+        let feedback = feedback.filter(|f| matches!(*f, "useful" | "noise" | "follow"));
+        let url_hash = crate::dedup::url_hash(&crate::dedup::canonicalize_url(article_url));
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO article_feedback(url_hash, feedback, comment, updated_at)
+             VALUES (?1, COALESCE(?2, 'noise'), ?3, ?4)
+             ON CONFLICT(url_hash) DO UPDATE SET
+                feedback = COALESCE(?2, article_feedback.feedback),
+                comment = COALESCE(?3, article_feedback.comment),
+                updated_at = excluded.updated_at",
+            params![url_hash, feedback, comment, now_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Recent reader comments attached to deliveries, newest first — fed to
+    /// the LLM relevance judge so it learns what the reader dislikes.
+    pub fn recent_feedback_notes(&self, limit: usize) -> EngineResult<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT d.article_title, af.comment
+             FROM article_feedback af
+             JOIN deliveries d ON d.url_hash = af.url_hash
+             WHERE af.comment IS NOT NULL AND af.comment != ''
+             ORDER BY af.updated_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(format!(
+                "« {} » : {}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn feedback_metrics(&self) -> EngineResult<FeedbackMetrics> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -1358,6 +1415,10 @@ ALTER TABLE themes ADD COLUMN description TEXT;
 const MIGRATION_V7: &str = r#"
 ALTER TABLE channels ADD COLUMN ping_user_id TEXT;
 ALTER TABLE channels ADD COLUMN ping_min_importance TEXT NOT NULL DEFAULT 'critical';
+"#;
+
+const MIGRATION_V8: &str = r#"
+ALTER TABLE article_feedback ADD COLUMN comment TEXT;
 "#;
 
 fn render_profile_markdown(

@@ -11,6 +11,7 @@ pub mod discord;
 pub mod discoverer;
 pub mod enricher;
 pub mod error;
+pub mod feedback;
 pub mod fetcher;
 pub mod local_llm;
 pub mod logs;

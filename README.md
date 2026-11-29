@@ -10,6 +10,7 @@ Specula tourne sur ta machine : les flux sont fetchés localement, la déduplica
 - **Digests Discord soignés** : TL;DR, points clés, « pourquoi c'est important », templates compact/standard/detailed.
 - **IA locale optionnelle** : résumé + traduction via Ollama (`gemma3:1b`, ~800 Mo — modèles ≤ 1200 Mo uniquement). Fallback extractif toujours actif.
 - **Salons intelligents** : un salon = un thème, modes temps réel / digest quotidien / hebdomadaire, pings de rôle sur articles critiques.
+- **Veille qui apprend de tes retours** : 👍/👎 sur les embeds Discord + commentaires en réponse — les themes moins aimés perdent du score et le LLM local affine son filtre de pertinence.
 - **Fiabilité** : dédup URL + similarité de titres, anti-flood au premier cycle, backoff exponentiel par flux, sémantique « au plus une fois ».
 - **Sécurité** : guard SSRF (IP privées refusées, redirections re-filtrées), `allowed_mentions` vide, token bot dans le trousseau OS.
 - **Scheduler + tray** : cycles automatiques, reprise après veille, lancement au démarrage (option).

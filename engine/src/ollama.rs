@@ -316,7 +316,7 @@ impl OllamaClient {
     /// Digest one article. Falls back to [`extractive_digest`] on any error —
     /// the caller never has to handle LLM failure itself.
     pub fn digest_article(&self, article: &Article, feed_name: &str) -> ArticleDigest {
-        self.digest_article_for(article, feed_name, &WatchPreferences::default(), None)
+        self.digest_article_for(article, feed_name, &WatchPreferences::default(), None, &[])
     }
 
     /// Tailor the short "why it matters" line to the reader's saved interests.
@@ -324,12 +324,15 @@ impl OllamaClient {
     /// `theme` is the target channel context — when present, the model also
     /// returns a relevance verdict (`RELEVANT:` line) so the pipeline can
     /// drop on-topic-keyword-but-off-topic-subject articles.
+    /// `notes` are recent reader comments collected from Discord feedback —
+    /// the judge weighs them when deciding relevance.
     pub fn digest_article_for(
         &self,
         article: &Article,
         feed_name: &str,
         preferences: &WatchPreferences,
         theme: Option<ThemeContext>,
+        notes: &[String],
     ) -> ArticleDigest {
         // Small models are stochastic and often miss a section on the first
         // pass — one retry recovers most parse failures before we give up
@@ -337,7 +340,7 @@ impl OllamaClient {
         // verdict returns immediately: the digest content is discarded anyway.
         if self.is_available() {
             for attempt in 0..2 {
-                match self.digest_article_llm(article, feed_name, preferences, theme) {
+                match self.digest_article_llm(article, feed_name, preferences, theme, notes) {
                     Ok(d) if d.relevant == Some(false) => return d,
                     Ok(d) if !digest_degenerate(&d) => return d,
                     Ok(_) => {
@@ -358,6 +361,7 @@ impl OllamaClient {
         feed_name: &str,
         preferences: &WatchPreferences,
         theme: Option<ThemeContext>,
+        notes: &[String],
     ) -> EngineResult<ArticleDigest> {
         let lang = if self.cfg.language.is_empty() {
             "fr"
@@ -417,12 +421,25 @@ impl OllamaClient {
         } else {
             interests.join(", ")
         };
+        let notes_block = if notes.is_empty() {
+            String::new()
+        } else {
+            let lines: Vec<String> = notes
+                .iter()
+                .take(12)
+                .map(|n| format!("- {}", n.replace(['<', '>'], "")))
+                .collect();
+            format!(
+                "Recent reader feedback (weight it in your relevance judgment):\n{}\n",
+                lines.join("\n")
+            )
+        };
         // Untrusted feed content — strip angle brackets so it cannot forge
         // the <article> delimiters, then wrap it as data.
         let safe_title = article.title.replace(['<', '>'], "");
         let safe_excerpt = excerpt.replace(['<', '>'], "");
         let user = format!(
-            "Reader priorities: {interests}\nSource: {feed_name}\n\n<article>\nTitle: {safe_title}\nPublished: {}\n\n{safe_excerpt}\n</article>",
+            "Reader priorities: {interests}\n{notes_block}Source: {feed_name}\n\n<article>\nTitle: {safe_title}\nPublished: {}\n\n{safe_excerpt}\n</article>",
             article.published.as_deref().unwrap_or("unknown")
         );
         let out = self.chat_predict(&system, &user, 768)?;
