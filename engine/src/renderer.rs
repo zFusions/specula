@@ -351,8 +351,15 @@ pub fn build_digest_payload(
         } else {
             format!(" · {}", it.source_name)
         };
+        // first_seen_at is RFC3339 — keep DD/MM for a compact digest line.
+        let date = it
+            .first_seen_at
+            .get(8..10)
+            .zip(it.first_seen_at.get(5..7))
+            .map(|(d, m)| format!("{d}/{m}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "{marker}[{}]({}){src}",
+            "{marker}[{}]({}){src} · {date}",
             clean_text(&it.title),
             it.url
         ));

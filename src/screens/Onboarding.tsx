@@ -180,9 +180,11 @@ export default function Onboarding({ onComplete, onCancel, editing = false }: Pr
                   <Button variant="primary" className="onboarding-cta" disabled={busy} onClick={() => void start()}>
                     {busy ? <Spinner /> : <>{t.onboarding.beginProfile}<ArrowRight size={17} /></>}
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => void runTestProfile()}>
-                    {t.onboarding.testFill}
-                  </Button>
+                  {import.meta.env.DEV ? (
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void runTestProfile()}>
+                      {t.onboarding.testFill}
+                    </Button>
+                  ) : null}
                 </div>
                 <aside className="onboarding-intro__topics" aria-label={t.onboarding.topicListLabel}>
                   <p className="kicker">{t.onboarding.topicListLabel}</p>
