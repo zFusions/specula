@@ -468,6 +468,7 @@ pub fn run_cycle(
                     continue;
                 }
             };
+            let _ = store.delivery_set_note(delivery_id, &digest.why_it_matters);
 
             match discord.send_channel_message(&channel.id, &payload) {
                 Ok(msg) => {
@@ -497,15 +498,7 @@ pub fn run_cycle(
         if channel.mode == "realtime" {
             continue;
         }
-        maybe_send_digest(
-            store,
-            discord,
-            opts,
-            channel,
-            &theme_rows,
-            ollama.as_ref(),
-            &mut report,
-        );
+        maybe_send_digest(store, discord, opts, channel, &theme_rows, &mut report);
     }
 
     emit("termine");
@@ -646,7 +639,6 @@ fn maybe_send_digest(
     opts: &CycleOptions,
     channel: &ChannelRow,
     theme_rows: &HashMap<String, crate::store::ThemeRow>,
-    ollama: Option<&crate::ollama::OllamaClient>,
     report: &mut CycleReport,
 ) {
     if !digest_due(channel) {
@@ -662,52 +654,17 @@ fn maybe_send_digest(
         }
     };
     // Only articles actually delivered to themed channels — the digest
-    // surfaces what passed scoring and the relevance judge.
+    // surfaces what passed scoring and the relevance judge. Each entry
+    // reuses the "why it matters" note captured at delivery time: no
+    // second LLM pass needed.
     let candidates = store
         .recent_delivered_articles(channel.theme_id.as_deref(), &since, 30)
         .unwrap_or_default();
-
-    // LLM curation: the model picks the 10 best and writes a one-line
-    // justification for each. Any failure falls back to the top-N list.
-    let picks: Option<Vec<crate::ollama::CuratedDigestItem>> = ollama.and_then(|client| {
-        if candidates.is_empty() {
-            return None;
-        }
-        let cands: Vec<crate::ollama::DigestCandidate> = candidates
-            .iter()
-            .map(|a| crate::ollama::DigestCandidate {
-                title: a.title.clone(),
-                source: a.source_name.clone(),
-            })
-            .collect();
-        client
-            .curate_digest(&cands, "fr")
-            .ok()
-            .filter(|p| !p.is_empty())
-    });
-
-    let digest_items: Vec<renderer::DigestItem> = match &picks {
-        Some(picks) => picks
-            .iter()
-            .filter_map(|p| {
-                candidates.get(p.index).map(|a| {
-                    // Small models sometimes echo the title back as the
-                    // "reason" — drop those so the field stays clean.
-                    let reason = if reason_echoes_title(&a.title, &p.reason) {
-                        None
-                    } else {
-                        Some(p.reason.clone())
-                    };
-                    digest_item(a, reason)
-                })
-            })
-            .collect(),
-        None => candidates
-            .iter()
-            .take(10)
-            .map(|a| digest_item(a, None))
-            .collect(),
-    };
+    let digest_items: Vec<renderer::DigestItem> = candidates
+        .iter()
+        .take(10)
+        .map(|a| digest_item(a, a.digest_note.clone()))
+        .collect();
 
     // Dry-run / preview: build the payload but consume nothing.
     if opts.dry_run || discord.is_none() {
@@ -908,23 +865,6 @@ fn window_start(hours: i64) -> String {
     let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(hours);
     dt.format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| now_rfc3339())
-}
-
-/// True when a "reason" is just the article title (or a large chunk of it)
-/// echoed back — small models do this instead of explaining the stakes.
-fn reason_echoes_title(title: &str, reason: &str) -> bool {
-    let norm = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    let (t, r) = (norm(title), norm(reason));
-    if t.is_empty() || r.is_empty() {
-        return false;
-    }
-    let head: String = t.chars().take(30).collect();
-    r.contains(&head) || t.contains(&r)
 }
 
 /// Convert a delivered article into a digest line (DD/MM date from the

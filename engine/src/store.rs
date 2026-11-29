@@ -248,6 +248,9 @@ pub struct RecentArticle {
     pub first_seen_at: String,
     pub score: Option<f64>,
     pub importance: Option<String>,
+    /// One-line "why it matters" captured at delivery time — reused by the
+    /// weekly/daily digest so it never needs a second LLM pass.
+    pub digest_note: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -376,6 +379,13 @@ impl Store {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                 params![8, now_rfc3339()],
+            )?;
+        }
+        if current < 9 {
+            conn.execute_batch(MIGRATION_V9)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![9, now_rfc3339()],
             )?;
         }
         Ok(())
@@ -694,6 +704,17 @@ impl Store {
         }
     }
 
+    /// Attach the one-line "why it matters" to a pending/sent delivery so the
+    /// weekly digest can reuse it without a second LLM pass.
+    pub fn delivery_set_note(&self, id: i64, note: &str) -> EngineResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE deliveries SET digest_note=?2 WHERE id=?1",
+            params![id, note.chars().take(300).collect::<String>()],
+        )?;
+        Ok(())
+    }
+
     pub fn delivery_confirm(&self, id: i64, message_id: &str) -> EngineResult<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -936,7 +957,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT s.title, s.canonical_url, COALESCE(f.name, ''), s.first_seen_at,
-                    s.score, s.importance
+                    s.score, s.importance, NULL
              FROM seen_articles s
              LEFT JOIN feeds f ON f.id = s.feed_id
              WHERE s.first_seen_at >= ?2
@@ -955,6 +976,7 @@ impl Store {
                 first_seen_at: r.get(3)?,
                 score: r.get(4)?,
                 importance: r.get(5)?,
+                digest_note: None,
             })
         })?;
         let mut out = Vec::new();
@@ -979,7 +1001,8 @@ impl Store {
                     MAX(d.score),
                     CASE MAX(CASE d.importance
                          WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END)
-                      WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'normal' ELSE 'low' END
+                      WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'normal' ELSE 'low' END,
+                    MAX(d.digest_note)
              FROM seen_articles s
              JOIN deliveries d ON d.url_hash = s.url_hash AND d.status = 'sent'
              LEFT JOIN feeds f ON f.id = s.feed_id
@@ -1001,6 +1024,7 @@ impl Store {
                 first_seen_at: r.get(3)?,
                 score: r.get(4)?,
                 importance: r.get(5)?,
+                digest_note: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1465,6 +1489,10 @@ ALTER TABLE channels ADD COLUMN ping_min_importance TEXT NOT NULL DEFAULT 'criti
 
 const MIGRATION_V8: &str = r#"
 ALTER TABLE article_feedback ADD COLUMN comment TEXT;
+"#;
+
+const MIGRATION_V9: &str = r#"
+ALTER TABLE deliveries ADD COLUMN digest_note TEXT;
 "#;
 
 fn render_profile_markdown(

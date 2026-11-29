@@ -40,21 +40,6 @@ pub struct ThemeContext<'a> {
     pub keywords: &'a [String],
 }
 
-/// One candidate line for the weekly/daily digest curation.
-#[derive(Debug, Clone)]
-pub struct DigestCandidate {
-    pub title: String,
-    pub source: String,
-}
-
-/// A candidate picked by the model, with its one-line justification.
-#[derive(Debug, Clone)]
-pub struct CuratedDigestItem {
-    /// 0-based index into the candidate list.
-    pub index: usize,
-    pub reason: String,
-}
-
 /// Structured digest rendered into Discord embeds.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ArticleDigest {
@@ -370,42 +355,6 @@ impl OllamaClient {
         extractive_digest(article, feed_name)
     }
 
-    /// Ask the model to pick the most interesting digest candidates and
-    /// justify each in one line. Returns Err on LLM failure — the caller
-    /// falls back to the plain top-N list.
-    pub fn curate_digest(
-        &self,
-        candidates: &[DigestCandidate],
-        lang: &str,
-    ) -> EngineResult<Vec<CuratedDigestItem>> {
-        let mut list = String::new();
-        for (i, c) in candidates.iter().enumerate() {
-            list.push_str(&format!(
-                "{}. {} ({})\n",
-                i + 1,
-                c.title.replace(['<', '>'], ""),
-                c.source.replace(['<', '>'], "")
-            ));
-        }
-        let system = format!(
-            "Tu es le rédacteur d'un digest tech pour un lecteur francophone ({lang}). \
-             On te donne une liste numérotée d'articles déjà filtrés. Garde les 10 plus \
-             importants pour ce lecteur : actualités concrètes (nouveaux modèles, agents, \
-             failles, releases), pas de contenu promotionnel ni d'annonces sans fond. \
-             Pour chaque article gardé, écris POURQUOI il compte pour le lecteur : une \
-             phrase courte sur l'enjeu (faille exploitée, modèle open source, breach majeur). \
-             N'écris JAMAIS le titre de l'article ni le nom de la source dans la raison : \
-             la raison explique, elle ne décrit pas. \
-             Réponds UNIQUEMENT avec une ligne par article gardé, au format « N: raison », \
-             en {lang}. Rien d'autre : pas de titre, pas d'introduction, pas de conclusion."
-        );
-        let user = format!(
-            "{list}\nExemple de raison attendue : « 2: faille zero-day exploitée en the wild »"
-        );
-        let out = self.chat_predict(&system, &user, 600)?;
-        Ok(parse_digest_picks(&out, candidates.len()))
-    }
-
     fn digest_article_llm(
         &self,
         article: &Article,
@@ -496,42 +445,6 @@ impl OllamaClient {
         let out = self.chat_predict(&system, &user, 768)?;
         parse_digest_output(&out, article, feed_name, lang)
     }
-}
-
-/// Parse the curation output: lines like `3: reason`, `3) reason`, `3. reason`.
-/// Keeps first occurrence per index, caps at 10 picks.
-fn parse_digest_picks(out: &str, candidate_count: usize) -> Vec<CuratedDigestItem> {
-    let mut picks: Vec<CuratedDigestItem> = Vec::new();
-    for line in out.lines() {
-        let line = line.trim().trim_start_matches(['-', '*', ' ']);
-        if line.is_empty() {
-            continue;
-        }
-        let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.is_empty() {
-            continue;
-        }
-        let reason = line[digits.len()..]
-            .trim_start_matches([':', ')', '.', '-', ' '])
-            .trim();
-        let Ok(n) = digits.parse::<usize>() else {
-            continue;
-        };
-        if n == 0 || n > candidate_count || reason.is_empty() {
-            continue;
-        }
-        if picks.iter().any(|p| p.index == n - 1) {
-            continue;
-        }
-        picks.push(CuratedDigestItem {
-            index: n - 1,
-            reason: reason.chars().take(140).collect(),
-        });
-        if picks.len() >= 10 {
-            break;
-        }
-    }
-    picks
 }
 
 /// Parse the strict `TITLE:/TLDR:/POINTS:/WHY:` output. Returns Err on any
@@ -1247,25 +1160,6 @@ mod tests {
             author: None,
         };
         assert!(parse_digest_output("TITLE: x", &a, "f", "fr").is_err());
-    }
-
-    #[test]
-    fn digest_picks_parsed() {
-        let out = "Voici ma sélection :\n1: faille kernel exploitée en the wild\n3) nouveau modèle open source\n2. benchmark record pour un agent\n\nC'est tout.";
-        let picks = parse_digest_picks(out, 5);
-        assert_eq!(picks.len(), 3);
-        assert_eq!(picks[0].index, 0);
-        assert_eq!(picks[1].index, 2);
-        assert_eq!(picks[2].index, 1);
-        assert!(picks[0].reason.contains("kernel"));
-    }
-
-    #[test]
-    fn digest_picks_ignores_out_of_range_and_dupes() {
-        let out = "9: hors limites\n1: premier\n1: doublon\n0: zero";
-        let picks = parse_digest_picks(out, 3);
-        assert_eq!(picks.len(), 1);
-        assert_eq!(picks[0].index, 0);
     }
 
     fn article() -> Article {
