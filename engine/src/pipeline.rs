@@ -497,7 +497,15 @@ pub fn run_cycle(
         if channel.mode == "realtime" {
             continue;
         }
-        maybe_send_digest(store, discord, opts, channel, &theme_rows, &mut report);
+        maybe_send_digest(
+            store,
+            discord,
+            opts,
+            channel,
+            &theme_rows,
+            ollama.as_ref(),
+            &mut report,
+        );
     }
 
     emit("termine");
@@ -638,6 +646,7 @@ fn maybe_send_digest(
     opts: &CycleOptions,
     channel: &ChannelRow,
     theme_rows: &HashMap<String, crate::store::ThemeRow>,
+    ollama: Option<&crate::ollama::OllamaClient>,
     report: &mut CycleReport,
 ) {
     if !digest_due(channel) {
@@ -652,9 +661,46 @@ fn maybe_send_digest(
                 .unwrap_or_else(|_| now_rfc3339())
         }
     };
-    let items = store
-        .recent_articles_for_theme(channel.theme_id.as_deref(), &since, 15)
+    // Only articles actually delivered to themed channels — the digest
+    // surfaces what passed scoring and the relevance judge.
+    let candidates = store
+        .recent_delivered_articles(channel.theme_id.as_deref(), &since, 30)
         .unwrap_or_default();
+
+    // LLM curation: the model picks the 10 best and writes a one-line
+    // justification for each. Any failure falls back to the top-N list.
+    let picks: Option<Vec<crate::ollama::CuratedDigestItem>> = ollama.and_then(|client| {
+        if candidates.is_empty() {
+            return None;
+        }
+        let cands: Vec<crate::ollama::DigestCandidate> = candidates
+            .iter()
+            .map(|a| crate::ollama::DigestCandidate {
+                title: a.title.clone(),
+                source: a.source_name.clone(),
+            })
+            .collect();
+        client
+            .curate_digest(&cands, "fr")
+            .ok()
+            .filter(|p| !p.is_empty())
+    });
+
+    let digest_items: Vec<renderer::DigestItem> = match &picks {
+        Some(picks) => picks
+            .iter()
+            .filter_map(|p| {
+                candidates
+                    .get(p.index)
+                    .map(|a| digest_item(a, Some(p.reason.clone())))
+            })
+            .collect(),
+        None => candidates
+            .iter()
+            .take(10)
+            .map(|a| digest_item(a, None))
+            .collect(),
+    };
 
     // Dry-run / preview: build the payload but consume nothing.
     if opts.dry_run || discord.is_none() {
@@ -675,7 +721,7 @@ fn maybe_send_digest(
             "Quotidien"
         };
         let payload =
-            renderer::build_digest_payload(theme_name, color, &channel.name, label, &items);
+            renderer::build_digest_payload(theme_name, color, &channel.name, label, &digest_items);
         report
             .dry_run_payloads
             .push(renderer::payload_json(&payload));
@@ -700,7 +746,8 @@ fn maybe_send_digest(
     } else {
         "Quotidien"
     };
-    let payload = renderer::build_digest_payload(&theme_name, color, &channel.name, label, &items);
+    let payload =
+        renderer::build_digest_payload(&theme_name, color, &channel.name, label, &digest_items);
 
     // Synthetic url_hash per digest period → UNIQUE(url_hash, channel_id)
     // guarantees at-most-once even across restarts.
@@ -854,4 +901,23 @@ fn window_start(hours: i64) -> String {
     let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(hours);
     dt.format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| now_rfc3339())
+}
+
+/// Convert a delivered article into a digest line (DD/MM date from the
+/// RFC3339 first_seen_at).
+fn digest_item(a: &crate::store::RecentArticle, reason: Option<String>) -> renderer::DigestItem {
+    let date = a
+        .first_seen_at
+        .get(8..10)
+        .zip(a.first_seen_at.get(5..7))
+        .map(|(d, m)| format!("{d}/{m}"))
+        .unwrap_or_default();
+    renderer::DigestItem {
+        title: a.title.clone(),
+        url: a.url.clone(),
+        source_name: a.source_name.clone(),
+        date,
+        importance: a.importance.clone().unwrap_or_default(),
+        reason,
+    }
 }

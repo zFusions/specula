@@ -964,6 +964,52 @@ impl Store {
         Ok(out)
     }
 
+    /// Articles actually delivered to themed channels since `since`,
+    /// deduplicated by url_hash across channels — the curated digest only
+    /// surfaces what passed scoring and the relevance judge.
+    pub fn recent_delivered_articles(
+        &self,
+        theme_id: Option<&str>,
+        since_rfc3339: &str,
+        limit: i64,
+    ) -> EngineResult<Vec<RecentArticle>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.title, s.canonical_url, COALESCE(f.name, ''), s.first_seen_at,
+                    MAX(d.score),
+                    CASE MAX(CASE d.importance
+                         WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END)
+                      WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'normal' ELSE 'low' END
+             FROM seen_articles s
+             JOIN deliveries d ON d.url_hash = s.url_hash AND d.status = 'sent'
+             LEFT JOIN feeds f ON f.id = s.feed_id
+             WHERE s.first_seen_at >= ?2
+               AND (?1 IS NULL OR s.feed_id IN
+                   (SELECT feed_id FROM feed_themes WHERE theme_id = ?1))
+             GROUP BY s.url_hash
+             ORDER BY MAX(CASE d.importance
+                 WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END) DESC,
+                 MAX(d.score) DESC,
+                 s.first_seen_at DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![theme_id, since_rfc3339, limit], |r| {
+            Ok(RecentArticle {
+                title: r.get(0)?,
+                url: r.get(1)?,
+                source_name: r.get(2)?,
+                first_seen_at: r.get(3)?,
+                score: r.get(4)?,
+                importance: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Latest deliveries across all channels — powers the UI history screen.
     pub fn recent_deliveries(&self, limit: i64) -> EngineResult<Vec<DeliveryRow>> {
         let conn = self.conn.lock().unwrap();

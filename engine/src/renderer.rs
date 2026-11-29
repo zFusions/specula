@@ -331,42 +331,51 @@ fn digest_description(d: &ArticleDigest) -> String {
 
 /// Build the payload for a daily/weekly digest message: a single embed that
 /// lists the period's top articles as markdown links (§4.10).
+/// One entry of the curated digest: article + optional LLM justification.
+pub struct DigestItem {
+    pub title: String,
+    pub url: String,
+    pub source_name: String,
+    /// Compact DD/MM date.
+    pub date: String,
+    pub importance: String,
+    pub reason: Option<String>,
+}
+
 pub fn build_digest_payload(
     theme_name: &str,
     theme_color_hex: Option<&str>,
     channel_name: &str,
     period_label: &str,
-    items: &[crate::store::RecentArticle],
+    items: &[DigestItem],
 ) -> DiscordPayload {
-    let mut lines: Vec<String> = Vec::new();
-    for it in items.iter().take(15) {
-        let imp = it.importance.as_deref().unwrap_or("normal");
-        let marker = match imp {
+    let mut fields: Vec<EmbedField> = Vec::new();
+    for it in items.iter().take(12) {
+        let marker = match it.importance.as_str() {
             "critical" => "🔴 ",
             "high" => "🟠 ",
             _ => "",
         };
-        let src = if it.source_name.is_empty() {
-            String::new()
-        } else {
-            format!(" · {}", it.source_name)
+        let mut meta: Vec<&str> = Vec::new();
+        if !it.source_name.is_empty() {
+            meta.push(&it.source_name);
+        }
+        if !it.date.is_empty() {
+            meta.push(&it.date);
+        }
+        let value = match &it.reason {
+            Some(r) => format!("{} · {}", clean_text(r), meta.join(" · ")),
+            None => meta.join(" · "),
         };
-        // first_seen_at is RFC3339 — keep DD/MM for a compact digest line.
-        let date = it
-            .first_seen_at
-            .get(8..10)
-            .zip(it.first_seen_at.get(5..7))
-            .map(|(d, m)| format!("{d}/{m}"))
-            .unwrap_or_default();
-        lines.push(format!(
-            "{marker}[{}]({}){src} · {date}",
-            clean_text(&it.title),
-            it.url
-        ));
-    }
-    let mut description = lines.join("\n");
-    if description.chars().count() > MAX_EMBED_DESCRIPTION - 100 {
-        description = truncate_preserving_codeblocks(&description, MAX_EMBED_DESCRIPTION - 100);
+        fields.push(EmbedField {
+            name: truncate_chars(
+                &format!("{marker}[{}]({})", clean_text(&it.title), it.url),
+                MAX_EMBED_TITLE,
+                "…",
+            ),
+            value: truncate_chars(&value, 1024, "…"),
+            inline: false,
+        });
     }
     let embed = Embed {
         title: truncate_chars(
@@ -375,22 +384,14 @@ pub fn build_digest_payload(
             "…",
         ),
         url: None,
-        description: if description.is_empty() {
-            None
-        } else {
-            Some(description)
-        },
+        description: None,
         color: theme_color(theme_color_hex, &Importance::Normal),
         footer: Some(Footer {
             text: truncate_chars(&format!("Specula · {channel_name}"), MAX_FOOTER, "…"),
         }),
         image: None,
         thumbnail: None,
-        fields: vec![EmbedField {
-            name: "Articles".into(),
-            value: items.len().min(15).to_string(),
-            inline: true,
-        }],
+        fields,
         timestamp: Some(crate::timeutil::now_rfc3339()),
     };
     DiscordPayload {
