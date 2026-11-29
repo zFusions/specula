@@ -4236,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "specula"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "keyring",
  "serde",
@@ -4253,7 +4253,7 @@ dependencies = [
 
 [[package]]
 name = "specula-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4263,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "specula-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "encoding_rs",
  "feed-rs",
