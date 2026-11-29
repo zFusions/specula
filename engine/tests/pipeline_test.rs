@@ -193,6 +193,54 @@ fn second_cycle_sends_new_articles() {
 }
 
 #[test]
+fn sponsored_titles_are_seen_but_never_delivered() {
+    let store = setup_store();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let c = counter.clone();
+    let recent = recent_rfc2822();
+    let handler: Handler = Arc::new(move |_req| {
+        let n = c.fetch_add(1, Ordering::SeqCst);
+        let items: Vec<(&str, &str, &str)> = if n == 0 {
+            vec![(
+                "Seed article",
+                "https://ex.com/seed",
+                "Mon, 17 Nov 2026 09:00:00 +0000",
+            )]
+        } else {
+            vec![
+                (
+                    "Sponsored: Using ARTEX to pentest your own infrastructure",
+                    "https://ex.com/sponsored",
+                    recent.as_str(),
+                ),
+                (
+                    "New model security research",
+                    "https://ex.com/real",
+                    recent.as_str(),
+                ),
+            ]
+        };
+        MockResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/rss+xml".into())],
+            body: rss(&items).into_bytes(),
+        }
+    });
+    let server = MockServer::start(handler);
+    update_feed_url(&store, "feed1", &format!("{}/feed", server.addr));
+
+    let http = HttpClient::new(true).unwrap();
+    run_cycle(&store, &http, None, &opts(), None);
+    let r2 = run_cycle(&store, &http, None, &opts(), None);
+
+    assert_eq!(r2.articles_sponsored, 1);
+    assert_eq!(r2.dry_run_payloads.len(), 1, "only the real article ships");
+    let payload = r2.dry_run_payloads[0].to_string();
+    assert!(payload.contains("New model security research"));
+    assert!(!payload.contains("ARTEX"));
+}
+
+#[test]
 fn failing_feed_does_not_break_cycle() {
     let store = setup_store();
     // Second feed that will 500.

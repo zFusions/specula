@@ -53,6 +53,9 @@ pub struct CycleReport {
     pub articles_duplicate_title: usize,
     /// Catalog articles the local LLM judged off-theme (RELEVANT: non).
     pub articles_filtered_irrelevant: usize,
+    /// Feed-marked paid placements ("Sponsored:", "Promoted"…) — seen for
+    /// dedup, never delivered.
+    pub articles_sponsored: usize,
     pub sent: Vec<SentRecord>,
     pub skipped_already_delivered: usize,
     pub dry_run_payloads: Vec<serde_json::Value>,
@@ -838,6 +841,13 @@ fn process_article(
     if first_fetch && !opts.send_backfill {
         return;
     }
+    // Paid placements marked by the feed itself ("Sponsored:", "Promoted",
+    // "En partenariat avec"…) are not editorial content — record the sighting
+    // for dedup but never let them reach a channel.
+    if is_sponsored_title(&article.title) {
+        report.articles_sponsored += 1;
+        return;
+    }
     candidates.push(Candidate {
         feed: feed.clone(),
         article,
@@ -847,6 +857,35 @@ fn process_article(
         source_ids: vec![feed.id.clone()],
         related_sources: Vec::new(),
     });
+}
+
+/// True when the feed itself flags the post as paid placement. Markers are
+/// matched at the start of the title or inside brackets so real editorial
+/// titles that merely mention "sponsor" mid-sentence still pass.
+fn is_sponsored_title(title: &str) -> bool {
+    let t = title.trim_start().to_lowercase();
+    const PREFIXES: &[&str] = &[
+        "sponsored:",
+        "sponsored -",
+        "sponsored –",
+        "promoted:",
+        "paid post",
+        "advertisement:",
+        "en partenariat avec",
+        "sponsorisé",
+        "sponsoring",
+    ];
+    if PREFIXES.iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    let bracketed = [
+        "[sponsored]",
+        "(sponsored)",
+        "{sponsored}",
+        "[paid]",
+        "[promo]",
+    ];
+    bracketed.iter().any(|m| t.contains(m))
 }
 
 fn feed_matches_channel(feed: &FeedRow, channel: &ChannelRow) -> bool {
