@@ -131,7 +131,20 @@ function downModal() {
 export default {
   // ctx.waitUntil keeps the enqueue running after the response is sent —
   // Discord requires an answer within 3s, the queue write must not block it.
+  // The outer try/catch guarantees Discord ALWAYS gets a valid callback:
+  // any uncaught error would otherwise surface as a 500 and Discord shows
+  // "the application did not respond".
   async fetch(request, env, ctx) {
+    try {
+      return await handle(request, env, ctx);
+    } catch (e) {
+      console.log("fatal:", e);
+      return Response.json(ephemeral("Erreur interne, réessaie."));
+    }
+  },
+};
+
+async function handle(request, env, ctx) {
     if (request.method === "GET") return new Response("specula-ok");
     if (request.method !== "POST") return new Response("method", { status: 405 });
 
@@ -182,5 +195,4 @@ export default {
       return Response.json(ephemeral("Erreur interne, réessaie."));
     }
     return Response.json({ type: 6 });
-  },
-};
+}
