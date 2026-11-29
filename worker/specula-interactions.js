@@ -129,7 +129,9 @@ function downModal() {
 }
 
 export default {
-  async fetch(request, env) {
+  // ctx.waitUntil keeps the enqueue running after the response is sent —
+  // Discord requires an answer within 3s, the queue write must not block it.
+  async fetch(request, env, ctx) {
     if (request.method === "GET") return new Response("specula-ok");
     if (request.method !== "POST") return new Response("method", { status: 405 });
 
@@ -151,7 +153,11 @@ export default {
       if (interaction.type === 3) {
         const id = interaction.data?.custom_id;
         if (id === UP) {
-          await enqueue(env, interaction, "useful", "");
+          ctx.waitUntil(
+            enqueue(env, interaction, "useful", "").catch((e) =>
+              console.log("enqueue failed:", e),
+            ),
+          );
           return Response.json(ephemeral("👍 Noté, merci !"));
         }
         if (id === DOWN) {
@@ -162,13 +168,17 @@ export default {
       if (interaction.type === 5 && interaction.data?.custom_id === DOWN_MODAL) {
         const comment =
           interaction.data?.components?.[0]?.components?.[0]?.value || "";
-        await enqueue(env, interaction, "noise", comment);
+        ctx.waitUntil(
+          enqueue(env, interaction, "noise", comment).catch((e) =>
+            console.log("enqueue failed:", e),
+          ),
+        );
         return Response.json(
           ephemeral("👎 Noté avec votre commentaire, merci !"),
         );
       }
     } catch (e) {
-      console.log("enqueue failed:", e);
+      console.log("interaction failed:", e);
       return Response.json(ephemeral("Erreur interne, réessaie."));
     }
     return Response.json({ type: 6 });
