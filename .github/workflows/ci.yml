@@ -71,5 +71,10 @@ jobs:
           workspaces: src-tauri -> target
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
+        with:
+          # On tag pushes (v*), build installers and publish a GitHub
+          # Release with them. On branch pushes, build only.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: Specula ${{ github.ref_name }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
