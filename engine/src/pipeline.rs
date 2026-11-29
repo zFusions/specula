@@ -140,6 +140,12 @@ pub fn run_cycle(
         if n > 0 {
             emit(&format!("feedback Discord : {n} retours intégrés"));
         }
+        if let Some(guild_id) = channels.first().map(|c| c.guild_id.as_str()) {
+            let q = crate::feedback::collect_queue(store, dc, guild_id);
+            if q > 0 {
+                emit(&format!("feedback boutons : {q} retours intégrés"));
+            }
+        }
     }
     let feedback_notes = store.recent_feedback_notes(12).unwrap_or_default();
     let feedback_deltas = store.theme_feedback_deltas().unwrap_or_default();

@@ -50,6 +50,58 @@ pub struct DiscordPayload {
     pub content: Option<String>,
     pub embeds: Vec<Embed>,
     pub allowed_mentions: AllowedMentions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub components: Option<Vec<ComponentRow>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComponentRow {
+    #[serde(rename = "type")]
+    pub kind: u8,
+    pub components: Vec<ButtonComponent>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ButtonComponent {
+    #[serde(rename = "type")]
+    pub kind: u8,
+    pub style: u8,
+    pub label: String,
+    pub emoji: ButtonEmoji,
+    pub custom_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ButtonEmoji {
+    pub name: String,
+}
+
+/// 👍 / 👎 feedback buttons attached to article embeds. The clicks are
+/// answered by the hosted interactions worker — see `worker/`.
+fn feedback_components() -> Vec<ComponentRow> {
+    vec![ComponentRow {
+        kind: 1,
+        components: vec![
+            ButtonComponent {
+                kind: 2,
+                style: 2,
+                label: "Pertinent".into(),
+                emoji: ButtonEmoji {
+                    name: "👍".into()
+                },
+                custom_id: "specula:up".into(),
+            },
+            ButtonComponent {
+                kind: 2,
+                style: 2,
+                label: "Non pertinent".into(),
+                emoji: ButtonEmoji {
+                    name: "👎".into()
+                },
+                custom_id: "specula:down".into(),
+            },
+        ],
+    }]
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +169,7 @@ pub fn build_payload(scored: &ScoredArticle, ctx: &RenderContext) -> DiscordPayl
             roles: None,
             users: None,
         },
+        components: Some(feedback_components()),
     }
 }
 
@@ -137,6 +190,7 @@ pub fn build_payload_with_digest(
             roles: None,
             users: None,
         },
+        components: Some(feedback_components()),
     }
 }
 
@@ -340,6 +394,7 @@ pub fn build_digest_payload(
             roles: None,
             users: None,
         },
+        components: None,
     }
 }
 

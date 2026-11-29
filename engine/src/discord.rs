@@ -178,6 +178,17 @@ impl DiscordClient {
         Ok(out)
     }
 
+    /// Delete a channel message (204 on success). Used to drain the
+    /// specula-feedback queue after its items are imported.
+    pub fn delete_message(&self, channel_id: &str, message_id: &str) -> EngineResult<()> {
+        self.request(
+            "DELETE",
+            &format!("/channels/{channel_id}/messages/{message_id}"),
+            None,
+        )?;
+        Ok(())
+    }
+
     /// Delete a channel (204 No Content on success). Used when the user
     /// removes a Specula channel — the salon disappears from Discord too.
     pub fn delete_channel(&self, channel_id: &str) -> EngineResult<()> {

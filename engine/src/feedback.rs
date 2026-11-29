@@ -17,6 +17,63 @@ const EMOJI_USEFUL: &str = "%F0%9F%91%8D"; // 👍
 const EMOJI_NOISE: &str = "%F0%9F%91%8E"; // 👎
 const SCAN_LIMIT: u32 = 50;
 
+/// Name of the queue channel the interactions worker posts into.
+pub const QUEUE_CHANNEL_NAME: &str = "specula-feedback";
+
+/// Drain the `#specula-feedback` queue channel: the interactions worker
+/// posts one JSON message per button click (`{"u":url,"v":verdict,"c":comment}`),
+/// we import each into `article_feedback` then delete the queue message.
+/// Returns the number of items imported. Never fails the cycle.
+pub fn collect_queue(store: &Store, discord: &DiscordClient, guild_id: &str) -> usize {
+    let channels = match discord.list_guild_channels(guild_id) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let Some(queue_id) = channels.iter().find_map(|c| {
+        let is_text = c["type"].as_i64() == Some(0);
+        let name = c["name"].as_str().unwrap_or("");
+        (is_text && name.eq_ignore_ascii_case(QUEUE_CHANNEL_NAME))
+            .then(|| c["id"].as_str().unwrap_or_default().to_string())
+    }) else {
+        return 0;
+    };
+    let messages = match discord.list_channel_messages(&queue_id, SCAN_LIMIT) {
+        Ok(m) => m,
+        Err(_) => return 0,
+    };
+    let mut imported = 0usize;
+    for m in &messages {
+        let Some(mid) = m["id"].as_str() else {
+            continue;
+        };
+        let content = m["content"].as_str().unwrap_or("");
+        let Ok(item) = serde_json::from_str::<serde_json::Value>(content) else {
+            continue;
+        };
+        let (Some(url), Some(verdict)) = (
+            item["u"].as_str().filter(|u| u.starts_with("http")),
+            item["v"].as_str(),
+        ) else {
+            continue;
+        };
+        let comment = item["c"]
+            .as_str()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| c.chars().take(400).collect::<String>());
+        if store
+            .record_article_feedback(url, Some(verdict), comment.as_deref())
+            .is_ok()
+        {
+            imported += 1;
+        }
+        // Drain the queue item whether or not the import succeeded — a
+        // malformed/duplicate entry must not be retried forever.
+        let _ = discord.delete_message(&queue_id, mid);
+    }
+    imported
+}
+
 /// Scan recent deliveries for reader reactions/replies and record them.
 /// Returns the number of articles updated. Discord read errors are swallowed
 /// per channel — feedback must never break a cycle.

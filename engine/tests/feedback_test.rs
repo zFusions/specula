@@ -94,6 +94,60 @@ fn collects_reactions_and_reply_comments() {
 }
 
 #[test]
+fn drains_feedback_queue_channel() {
+    let store = Store::open_in_memory().unwrap();
+    deliver(&store, "chan1", "https://ex.com/queued", "m9");
+
+    let handler: Handler = Arc::new(|req| {
+        if req.method == "GET" && req.path.starts_with("/guilds/g1/channels") {
+            MockResponse::json(
+                200,
+                r#"[{"id":"q1","type":0,"name":"specula-feedback"},{"id":"c1","type":0,"name":"ia"}]"#,
+            )
+        } else if req.method == "GET" && req.path.starts_with("/channels/q1/messages") {
+            MockResponse::json(
+                200,
+                r#"[
+                    {"id":"qmsg1","content":"{\"u\":\"https://ex.com/queued\",\"v\":\"noise\",\"c\":\"podcast business\"}"},
+                    {"id":"qmsg2","content":"pas du json"},
+                    {"id":"qmsg3","content":"{\"u\":\"https://ex.com/other\",\"v\":\"useful\",\"c\":\"\"}"}
+                ]"#,
+            )
+        } else if req.method == "DELETE" {
+            MockResponse::text(204, "")
+        } else {
+            MockResponse::json(404, "{}")
+        }
+    });
+    let server = MockServer::start(handler);
+    let client = DiscordClient::for_testing("tok", &server.addr).unwrap();
+
+    assert_eq!(feedback::collect_queue(&store, &client, "g1"), 2);
+
+    let deliveries = store.deliveries_for_channel("chan1", 10).unwrap();
+    let queued = deliveries
+        .iter()
+        .find(|d| d.article_url == "https://ex.com/queued")
+        .unwrap();
+    assert_eq!(queued.feedback.as_deref(), Some("noise"));
+
+    let notes = store.recent_feedback_notes(10).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("podcast business"));
+
+    // Both JSON queue messages were deleted; the non-JSON one was left alone.
+    let deletes: Vec<_> = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "DELETE")
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(deletes.len(), 2);
+    assert!(deletes.iter().any(|p| p.contains("qmsg1")));
+    assert!(deletes.iter().any(|p| p.contains("qmsg3")));
+}
+
+#[test]
 fn ignores_messages_without_feedback() {
     let store = Store::open_in_memory().unwrap();
     store.upsert_channel(&channel()).unwrap();
