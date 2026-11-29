@@ -145,7 +145,7 @@ export default {
 };
 
 async function handle(request, env, ctx) {
-    if (request.method === "GET") return new Response("specula-ok");
+    if (request.method === "GET") return new Response("specula-ok-v3");
     if (request.method !== "POST") return new Response("method", { status: 405 });
 
     const body = await request.text();
