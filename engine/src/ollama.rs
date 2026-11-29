@@ -392,11 +392,17 @@ impl OllamaClient {
              On te donne une liste numérotée d'articles déjà filtrés. Garde les 10 plus \
              importants pour ce lecteur : actualités concrètes (nouveaux modèles, agents, \
              failles, releases), pas de contenu promotionnel ni d'annonces sans fond. \
-             Réponds UNIQUEMENT avec une ligne par article gardé, au format « N: raison » \
-             où N est le numéro de la liste et raison tient en une phrase (15 mots max), \
+             Pour chaque article gardé, écris POURQUOI il compte pour le lecteur : une \
+             phrase courte sur l'enjeu (faille exploitée, modèle open source, breach majeur). \
+             N'écris JAMAIS le titre de l'article ni le nom de la source dans la raison : \
+             la raison explique, elle ne décrit pas. \
+             Réponds UNIQUEMENT avec une ligne par article gardé, au format « N: raison », \
              en {lang}. Rien d'autre : pas de titre, pas d'introduction, pas de conclusion."
         );
-        let out = self.chat_predict(&system, &list, 600)?;
+        let user = format!(
+            "{list}\nExemple de raison attendue : « 2: faille zero-day exploitée en the wild »"
+        );
+        let out = self.chat_predict(&system, &user, 600)?;
         Ok(parse_digest_picks(&out, candidates.len()))
     }
 

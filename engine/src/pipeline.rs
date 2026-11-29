@@ -690,9 +690,16 @@ fn maybe_send_digest(
         Some(picks) => picks
             .iter()
             .filter_map(|p| {
-                candidates
-                    .get(p.index)
-                    .map(|a| digest_item(a, Some(p.reason.clone())))
+                candidates.get(p.index).map(|a| {
+                    // Small models sometimes echo the title back as the
+                    // "reason" — drop those so the field stays clean.
+                    let reason = if reason_echoes_title(&a.title, &p.reason) {
+                        None
+                    } else {
+                        Some(p.reason.clone())
+                    };
+                    digest_item(a, reason)
+                })
             })
             .collect(),
         None => candidates
@@ -901,6 +908,23 @@ fn window_start(hours: i64) -> String {
     let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(hours);
     dt.format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| now_rfc3339())
+}
+
+/// True when a "reason" is just the article title (or a large chunk of it)
+/// echoed back — small models do this instead of explaining the stakes.
+fn reason_echoes_title(title: &str, reason: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let (t, r) = (norm(title), norm(reason));
+    if t.is_empty() || r.is_empty() {
+        return false;
+    }
+    let head: String = t.chars().take(30).collect();
+    r.contains(&head) || t.contains(&r)
 }
 
 /// Convert a delivered article into a digest line (DD/MM date from the
