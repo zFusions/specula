@@ -62,15 +62,61 @@ Specula parle à Discord avec un bot que tu crées toi-même. C'est gratuit et
 Tu peux ensuite activer le planificateur dans les réglages : un cycle
 toutes les heures par défaut, et l'app tourne en tray.
 
-## 4. La veille 24/7 (optionnel)
+## 4. La veille 24/7 (recommandé)
 
-L'app a son propre planificateur : tant qu'elle tourne, elle veille. Pour
-une veille qui continue quand le PC dort, le dépôt Specula embarque un
-workflow GitHub Actions (`.github/workflows/veille.yml`) qui exécute un
-cycle toutes les 6 heures avec le même moteur. Il faut pour ça un dépôt
-GitHub, deux secrets (`SPECULA_BOT_TOKEN`, `SPECULA_GUILD_ID` ou
-`SPECULA_WEBHOOK_URL`), et le fichier `hosted/config.toml` adapté — la
-marche à suivre est dans `hosted/README.md`.
+L'app desktop a son propre planificateur, mais elle s'arrête quand tu éteins
+le PC. Pour une veille qui tourne **24h/24, 7j/7, gratuitement**, on utilise
+**GitHub Actions** : c'est le service d'automatisation de GitHub qui exécute
+des scripts sur leurs serveurs. Toi tu ne paies rien, ton PC peut être éteint,
+et Specula continue de livrer dans Discord.
+
+### Comment ça marche (simple)
+
+1. **Tu forks le dépôt Specula** sur GitHub (le bouton "Fork" en haut de la page)
+2. **Tu configures 2 secrets** dans ton fork :
+   - `SPECULA_BOT_TOKEN` : le token du bot Discord (étape 2)
+   - `SPECULA_GUILD_ID` : l'ID de ton serveur Discord (clic droit sur le nom du serveur → Copier l'identifiant)
+3. **GitHub Actions s'occupe du reste** : toutes les heures, il exécute un
+   cycle de veille — fetch les flux, score, filtre, envoie les digests dans
+   tes salons Discord, et sauvegarde l'état (base SQLite) dans le dépôt.
+
+C'est tout. Tu n'as pas besoin de serveur, de compte cloud, ou de payer quoi
+que ce soit. GitHub Actions est gratuit pour les dépôts publics, et même pour
+les dépôts privés tu as 2000 minutes/mois gratuites (largement suffisant pour
+Specula qui tourne ~2 min par cycle).
+
+### Ce que tu reçois
+
+- **Tous les jours à 13h** : le digest `#tops-du-jour` avec les articles des
+  dernières 24h
+- **Tous les lundis à 13h** : le digest `#tops-de-la-semaine` avec le top de
+  la semaine
+- **En continu** : les articles instantanés dans les salons à thème
+  (`#cybersécurité`, `#intelligence-artificielle`, etc.)
+
+### Personnaliser ta veille
+
+Le fichier `hosted/watch_preferences.json` dans ton fork contient ton profil :
+- `focus_types` : ce qui t'intéresse (incidents, releases, recherche, guides, industry)
+- `keywords` : mots-clés positifs
+- `excluded_keywords` : mots-clés à éviter
+- `volume` : "essential" (moins d'articles), "balanced" (défaut), "complete" (tout)
+
+Modifie ce fichier dans ton fork pour adapter la veille à tes besoins. Les
+changements sont pris en compte au prochain cycle.
+
+### Alternative : webhook simple
+
+Si tu ne veux pas créer de salons par thème, tu peux utiliser un simple
+webhook Discord : crée un webhook dans un salon, copie son URL, et mets-la
+dans le secret `SPECULA_WEBHOOK_URL` au lieu de `SPECULA_BOT_TOKEN` +
+`SPECULA_GUILD_ID`. Specula enverra tous les digests dans ce salon unique.
+
+### Pour aller plus loin
+
+- `hosted/README.md` : la marche à suivre GitHub Actions pas à pas
+- `docs/BOT_GUIDE.md` : le guide bot Discord dans le détail
+- `docs/ARCHITECTURE.md` : comment le moteur est organisé
 
 ## 5. Donner du feedback au quotidien (optionnel)
 
