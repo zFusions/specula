@@ -394,7 +394,11 @@ fn set_feed_enabled(
 fn list_channels(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<specula_engine::store::ChannelRow>, String> {
-    state.store.channels(false).map_err(|e| e.to_string())
+    let mut channels = state.store.channels(false).map_err(|e| e.to_string())?;
+    // Deduplicate by id — UI can show duplicates if refresh is called multiple times
+    let mut seen = std::collections::HashSet::new();
+    channels.retain(|c| seen.insert(c.id.clone()));
+    Ok(channels)
 }
 
 #[tauri::command]

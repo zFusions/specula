@@ -178,3 +178,48 @@ feeds:
     trust_level: 2
     avg_publish_frequency_hours: 168
     last_verified_at: "2026-11-27"
+
+  # Sources additionnelles IA trouvées via recherche EXA — labs, recherche, blogs techniques
+  - id: deepmind-blog
+    name: "Google DeepMind Blog"
+    feed_url: "https://deepmind.google/blog/rss.xml"
+    site_url: "https://deepmind.google/blog"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 48
+    last_verified_at: "2026-12-06"
+
+  - id: anthropic-research
+    name: "Anthropic Research"
+    feed_url: "https://www.anthropic.com/research/feed"
+    site_url: "https://www.anthropic.com/research"
+    language: "en"
+    themes: ["ai"]
+    source_type: official_blog
+    trust_level: 3
+    avg_publish_frequency_hours: 72
+    last_verified_at: "2026-12-06"
+
+  - id: huggingface-blog
+    name: "Hugging Face Blog"
+    feed_url: "https://huggingface.co/blog/feed.xml"
+    site_url: "https://huggingface.co/blog"
+    language: "en"
+    themes: ["ai", "open_source"]
+    source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-12-06"
+
+  - id: arxiv-ai
+    name: "arXiv AI"
+    feed_url: "https://rss.arxiv.org/rss/cs.AI"
+    site_url: "https://arxiv.org/list/cs.AI/recent"
+    language: "en"
+    themes: ["ai"]
+    source_type: research
+    trust_level: 3
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-12-06"

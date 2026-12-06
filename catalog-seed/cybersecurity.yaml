@@ -166,3 +166,59 @@ feeds:
     avg_publish_frequency_hours: 24
     last_verified_at: "2026-11-17"
 
+  # Sources additionnelles trouvées via recherche EXA — blogs techniques et médias spécialisés
+  - id: ip73
+    name: "IP73"
+    feed_url: "https://ip73.fr/rss.xml"
+    site_url: "https://ip73.fr"
+    language: "fr"
+    themes: ["cybersecurity", "ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
+  - id: the-record
+    name: "The Record"
+    feed_url: "https://therecord.media/feed"
+    site_url: "https://therecord.media"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-12-06"
+
+  - id: portswigger-research
+    name: "PortSwigger Research"
+    feed_url: "https://portswigger.net/research/rss"
+    site_url: "https://portswigger.net/research"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: security_research
+    trust_level: 3
+    avg_publish_frequency_hours: 48
+    last_verified_at: "2026-12-06"
+
+  - id: microsoft-security-blog
+    name: "Microsoft Security Blog"
+    feed_url: "https://www.microsoft.com/en-us/security/blog/feed/"
+    site_url: "https://www.microsoft.com/en-us/security/blog"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: vendor_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-12-06"
+
+  - id: crowdstrike-blog
+    name: "CrowdStrike Blog"
+    feed_url: "https://www.crowdstrike.com/en-us/blog/feed/"
+    site_url: "https://www.crowdstrike.com/en-us/blog"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: vendor_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
