@@ -287,7 +287,7 @@ feeds:
     site_url: "https://arxiv.org/list/cs.AI/recent"
     language: "en"
     themes: ["ai"]
-    source_type: research
+    source_type: researcher
     trust_level: 3
     avg_publish_frequency_hours: 24
     last_verified_at: "2026-12-06"
