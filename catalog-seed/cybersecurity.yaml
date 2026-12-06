@@ -195,7 +195,7 @@ feeds:
     site_url: "https://portswigger.net/research"
     language: "en"
     themes: ["cybersecurity"]
-    source_type: security_research
+    source_type: researcher
     trust_level: 3
     avg_publish_frequency_hours: 48
     last_verified_at: "2026-12-06"
@@ -206,7 +206,7 @@ feeds:
     site_url: "https://www.microsoft.com/en-us/security/blog"
     language: "en"
     themes: ["cybersecurity"]
-    source_type: vendor_blog
+    source_type: official_blog
     trust_level: 2
     avg_publish_frequency_hours: 24
     last_verified_at: "2026-12-06"
@@ -217,7 +217,7 @@ feeds:
     site_url: "https://www.crowdstrike.com/en-us/blog"
     language: "en"
     themes: ["cybersecurity"]
-    source_type: vendor_blog
+    source_type: official_blog
     trust_level: 2
     avg_publish_frequency_hours: 12
     last_verified_at: "2026-12-06"
