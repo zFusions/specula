@@ -134,17 +134,18 @@ feeds:
     last_verified_at: "2026-11-17"
 
 
-  - id: arxiv-ai
-    name: "arXiv — Artificial Intelligence"
-    feed_url: "https://export.arxiv.org/rss/cs.AI"
-    site_url: "https://arxiv.org/list/cs.AI/recent"
-    language: "en"
-    themes: ["ai"]
-    subthemes: ["research"]
-    source_type: security_bulletin
-    trust_level: 3
-    avg_publish_frequency_hours: 24
-    last_verified_at: "2026-11-17"
+  # arXiv désactivé — trop de bruit, peu de pertinence
+  # - id: arxiv-ai
+  #   name: "arXiv — Artificial Intelligence"
+  #   feed_url: "https://export.arxiv.org/rss/cs.AI"
+  #   site_url: "https://arxiv.org/list/cs.AI/recent"
+  #   language: "en"
+  #   themes: ["ai"]
+  #   subthemes: ["research"]
+  #   source_type: security_bulletin
+  #   trust_level: 3
+  #   avg_publish_frequency_hours: 24
+  #   last_verified_at: "2026-11-17"
 
   - id: simon-willison
     name: "Simon Willison"
@@ -209,6 +210,73 @@ feeds:
     language: "en"
     themes: ["ai", "open_source"]
     source_type: official_blog
+    trust_level: 2
+    avg_publish_frequency_hours: 24
+    last_verified_at: "2026-12-06"
+
+  # Sources françaises IA — recherche EXA
+  - id: actuia
+    name: "ActuIA"
+    feed_url: "https://www.actuia.com/feed/"
+    site_url: "https://www.actuia.com"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
+  - id: newsia
+    name: "NewsIA"
+    feed_url: "https://newsia.fr/rss.xml"
+    site_url: "https://newsia.fr"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
+  - id: numerama-ia
+    name: "Numerama IA"
+    feed_url: "https://www.numerama.com/tech/intelligence-artificielle/feed/"
+    site_url: "https://www.numerama.com/tech/intelligence-artificielle"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-12-06"
+
+  - id: lemonde-ia
+    name: "Le Monde IA"
+    feed_url: "https://www.lemonde.fr/intelligence-artificielle/rss_full.xml"
+    site_url: "https://www.lemonde.fr/intelligence-artificielle"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 3
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
+  - id: journaldunet-ia
+    name: "Journal du Net IA"
+    feed_url: "https://www.journaldunet.com/intelligence-artificielle/rss/"
+    site_url: "https://www.journaldunet.com/intelligence-artificielle"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-06"
+
+  - id: lesnumeriques-ia
+    name: "Les Numériques IA"
+    feed_url: "https://www.lesnumeriques.com/intelligence-artificielle/rss.xml"
+    site_url: "https://www.lesnumeriques.com/intelligence-artificielle"
+    language: "fr"
+    themes: ["ai"]
+    source_type: media
     trust_level: 2
     avg_publish_frequency_hours: 24
     last_verified_at: "2026-12-06"
