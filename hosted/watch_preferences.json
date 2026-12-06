@@ -1,8 +1,11 @@
 {
-  "_comment": "Example profile for hosted watch. Edit before forking: keywords = topics you want, excluded_keywords = topics to avoid, volume = essential|balanced|complete, focus_types = incidents|releases|research|guides|industry.",
-  "focus_types": ["incidents", "releases"],
-  "keywords": ["cybersecurity", "artificial intelligence", "open source"],
-  "excluded_keywords": ["crypto", "gaming", "celebrity"],
+  "focus_types": ["incidents", "research"],
+  "keywords": [
+    "Cyberattaque",
+    "IA nouveau modèle grosse information annonce des grosses ent",
+    "nouveauté dans l'IA les CVE etc.."
+  ],
+  "excluded_keywords": ["contenu sponsorisé vente de produit"],
   "volume": "balanced",
-  "notes": ""
+  "notes": "informatique, cyber, codage"
 }
