@@ -213,12 +213,22 @@ pub struct WatchPreferences {
     /// phrases, anything). Fed to the profile generator as data.
     #[serde(default)]
     pub notes: String,
+    /// Discord + scoring: only these catalog theme ids (e.g. `cybersecurity`, `ai`).
+    /// Empty = derive from interest answers, else all themes (legacy).
+    #[serde(default)]
+    pub active_theme_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProfileRevision {
     pub id: i64,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProfileDocuments {
+    pub profile_markdown: String,
+    pub keywords_markdown: String,
 }
 
 impl Default for WatchPreferences {
@@ -229,8 +239,26 @@ impl Default for WatchPreferences {
             excluded_keywords: Vec::new(),
             volume: "balanced".into(),
             notes: String::new(),
+            active_theme_ids: Vec::new(),
         }
     }
+}
+
+/// Themes with interest rating ≥ 2 on at least one question.
+pub fn derive_active_theme_ids(answers: &[InterestAnswer]) -> Vec<String> {
+    let mut best: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for answer in answers {
+        best.entry(answer.theme_id.as_str())
+            .and_modify(|r| *r = (*r).max(answer.rating))
+            .or_insert(answer.rating);
+    }
+    let mut ids: Vec<String> = best
+        .into_iter()
+        .filter(|(_, rating)| *rating >= 2)
+        .map(|(id, _)| id.to_string())
+        .collect();
+    ids.sort();
+    ids
 }
 
 fn parse_json_array(s: &Option<String>) -> Vec<String> {
@@ -1170,6 +1198,11 @@ impl Store {
             || !valid_terms(&preferences.keywords)
             || !valid_terms(&preferences.excluded_keywords)
             || preferences.notes.chars().count() > 4_000
+            || preferences.active_theme_ids.len() > 8
+            || preferences
+                .active_theme_ids
+                .iter()
+                .any(|id| id.len() > 80 || id.trim().is_empty())
         {
             return Err(crate::error::EngineError::Other(
                 "Invalid watch preferences".into(),
@@ -1218,6 +1251,23 @@ impl Store {
         Ok(profile
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default())
+    }
+
+    /// Theme ids used for Discord provisioning and realtime delivery.
+    pub fn active_theme_ids(&self) -> EngineResult<Vec<String>> {
+        let prefs = self.watch_preferences()?;
+        if !prefs.active_theme_ids.is_empty() {
+            return Ok(prefs.active_theme_ids);
+        }
+        let derived = derive_active_theme_ids(&self.interest_answers()?);
+        if !derived.is_empty() {
+            return Ok(derived);
+        }
+        Ok(self
+            .themes()?
+            .into_iter()
+            .map(|theme| theme.id)
+            .collect())
     }
 
     pub fn profile_revisions(&self) -> EngineResult<Vec<ProfileRevision>> {
@@ -1305,6 +1355,46 @@ impl Store {
         std::fs::create_dir_all(data_dir)?;
         write_profile_snapshot_file(&data_dir.join("specula-profile.md"), profile.as_bytes())?;
         write_profile_snapshot_file(&data_dir.join("specula-keywords.md"), keywords.as_bytes())
+    }
+
+    pub fn read_profile_documents(&self, data_dir: &Path) -> EngineResult<ProfileDocuments> {
+        let profile_path = data_dir.join("specula-profile.md");
+        let keywords_path = data_dir.join("specula-keywords.md");
+        let profile_markdown = std::fs::read_to_string(&profile_path).map_err(|e| {
+            crate::error::EngineError::Other(format!(
+                "cannot read {}: {e}",
+                profile_path.display()
+            ))
+        })?;
+        let keywords_markdown = std::fs::read_to_string(&keywords_path).map_err(|e| {
+            crate::error::EngineError::Other(format!(
+                "cannot read {}: {e}",
+                keywords_path.display()
+            ))
+        })?;
+        Ok(ProfileDocuments {
+            profile_markdown,
+            keywords_markdown,
+        })
+    }
+
+    /// Deterministic profile copy (no LLM) from SQLite state.
+    pub fn fallback_profile_documents(&self) -> EngineResult<ProfileDocuments> {
+        let answers = self.interest_answers()?;
+        let preferences = self.watch_preferences()?;
+        let themes = self.themes()?;
+        let feedback = self.feedback_metrics()?;
+        let generated_at = now_rfc3339();
+        Ok(ProfileDocuments {
+            profile_markdown: render_profile_markdown(
+                &generated_at,
+                &answers,
+                &preferences,
+                &themes,
+                &feedback,
+            ),
+            keywords_markdown: render_keywords_markdown(&answers, &preferences),
+        })
     }
 
     pub fn set_article_feedback(&self, article_url: &str, feedback: &str) -> EngineResult<()> {
@@ -1494,6 +1584,49 @@ ALTER TABLE article_feedback ADD COLUMN comment TEXT;
 const MIGRATION_V9: &str = r#"
 ALTER TABLE deliveries ADD COLUMN digest_note TEXT;
 "#;
+
+fn render_keywords_markdown(answers: &[InterestAnswer], preferences: &WatchPreferences) -> String {
+    let mut markdown = String::from("# Mots-clés et signaux\n\n");
+    let mut by_theme: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for answer in answers.iter().filter(|a| a.rating >= 2) {
+        for keyword in &answer.keywords {
+            by_theme
+                .entry(answer.theme_id.as_str())
+                .or_default()
+                .push(keyword.as_str());
+        }
+    }
+    if by_theme.is_empty() {
+        markdown.push_str("Aucun signal fort pour le moment.\n");
+    } else {
+        for (theme_id, terms) in by_theme {
+            markdown.push_str(&format!("\n### {theme_id}\n"));
+            let mut seen = std::collections::BTreeSet::new();
+            for term in terms {
+                if seen.insert(term.to_lowercase()) {
+                    markdown.push_str(&format!("\n- {}", markdown_safe(term)));
+                }
+            }
+            markdown.push('\n');
+        }
+    }
+    if !preferences.keywords.is_empty() {
+        markdown.push_str("\n## Prioritaires (saisie libre)\n");
+        for term in &preferences.keywords {
+            markdown.push_str(&format!("\n- {}", markdown_safe(term)));
+        }
+        markdown.push('\n');
+    }
+    if !preferences.excluded_keywords.is_empty() {
+        markdown.push_str("\n## À réduire\n");
+        for term in &preferences.excluded_keywords {
+            markdown.push_str(&format!("\n- {}", markdown_safe(term)));
+        }
+        markdown.push('\n');
+    }
+    markdown
+}
 
 fn render_profile_markdown(
     generated_at: &str,

@@ -30,7 +30,6 @@ export interface ThemeRow {
   keywords: string[];
   critical_keywords: string[];
   color_hex: string | null;
-  preference: "like" | "pass" | null;
 }
 
 export interface FeedRow {
@@ -53,22 +52,6 @@ export interface FeedRow {
   themes: string[];
 }
 
-export interface ImportReport {
-  imported: number;
-  skipped_existing: number;
-  classified: number;
-  unclassified: number;
-}
-
-export interface FeedHealthSummary {
-  total: number;
-  active: number;
-  degraded: number;
-  dead: number;
-  never_fetched: number;
-  disabled: number;
-}
-
 export interface ChannelRow {
   id: string;
   guild_id: string;
@@ -82,8 +65,6 @@ export interface ChannelRow {
   max_article_age_hours: number;
   digest_hour: number | null;
   ping_role_id: string | null;
-  ping_user_id?: string | null;
-  ping_min_importance?: string;
   enabled: boolean;
   last_digest_at: string | null;
 }
@@ -99,21 +80,33 @@ export interface DeliveryRow {
   error: string | null;
   score: number | null;
   importance: string | null;
-  feedback: "useful" | "noise" | "follow" | null;
 }
 
-export interface FeedbackMetrics { total: number; useful: number; noise: number; follow: number }
+export interface InterestAnswer {
+  question_id: string;
+  theme_id: string;
+  keywords: string[];
+  rating: number;
+}
 
-export interface InterestAnswer { question_id: string; theme_id: string; keywords: string[]; rating: number }
 export interface WatchPreferences {
   focus_types: string[];
   keywords: string[];
   excluded_keywords: string[];
-  volume: "essential" | "balanced" | "complete";
-  notes?: string;
+  volume: "essential" | "balanced" | "complete" | string;
+  notes: string;
+  active_theme_ids?: string[];
 }
-export interface ProfileRevision { id: number; created_at: string }
-export interface ProfileDocuments { profile_markdown: string; keywords_markdown: string }
+
+export interface ProfileRevision {
+  id: number;
+  created_at: string;
+}
+
+export interface ProfileDocuments {
+  profile_markdown: string;
+  keywords_markdown: string;
+}
 
 export interface CycleReport {
   feeds_fetched: number;
@@ -122,6 +115,7 @@ export interface CycleReport {
   articles_seen: number;
   articles_duplicate_url: number;
   articles_duplicate_title: number;
+  articles_filtered_irrelevant?: number;
   sent: {
     channel_id: string;
     channel_name: string;
@@ -141,10 +135,7 @@ export interface CycleReport {
 export interface DiscordStatus {
   configured: boolean;
   username: string | null;
-  avatar_url: string | null;
-  bot: boolean | null;
   persisted: boolean;
-  guild_id: string | null;
 }
 
 export interface Guild {
@@ -173,33 +164,10 @@ export interface Role {
 export const api = {
   getConfig: () => invoke<EngineConfig>("get_config"),
   saveConfig: (cfg: EngineConfig) => invoke<void>("save_config", { cfg }),
-  appInfo: () => invoke<{
-    version: string;
-    data_dir: string;
-    profile_json: string;
-    profile_markdown: string;
-  }>("app_info"),
+  appInfo: () => invoke<{ version: string; data_dir: string }>("app_info"),
   importCatalog: () =>
     invoke<{ feeds: number; themes: number }>("import_catalog"),
-  importOpmlText: (text: string) => invoke<ImportReport>("import_opml_text", { text }),
-  exportOpml: () => invoke<string>("export_opml"),
-  feedHealth: () => invoke<FeedHealthSummary>("feed_health"),
   listThemes: () => invoke<ThemeRow[]>("list_themes"),
-  listInterestAnswers: () => invoke<InterestAnswer[]>("list_interest_answers"),
-  saveInterestAnswers: (answers: InterestAnswer[]) =>
-    invoke<void>("save_interest_answers", { answers }),
-  saveProfile: (answers: InterestAnswer[], preferences: WatchPreferences) =>
-    invoke<void>("save_profile", { answers, preferences }),
-  getWatchPreferences: () => invoke<WatchPreferences>("get_watch_preferences"),
-  saveWatchPreferences: (preferences: WatchPreferences) =>
-    invoke<void>("save_watch_preferences", { preferences }),
-  profileRevisions: () => invoke<ProfileRevision[]>("profile_revisions"),
-  restoreProfileRevision: (id: number) =>
-    invoke<WatchPreferences>("restore_profile_revision", { id }),
-  generateProfileDocuments: () => invoke<ProfileDocuments>("generate_profile_documents"),
-  readProfileDocuments: () => invoke<ProfileDocuments>("profile_documents"),
-  setThemePreference: (themeId: string, preference: "like" | "pass" | "") =>
-    invoke<void>("set_theme_preference", { themeId, preference }),
   listFeeds: () => invoke<FeedRow[]>("list_feeds"),
   setFeedEnabled: (id: string, enabled: boolean) =>
     invoke<void>("set_feed_enabled", { id, enabled }),
@@ -209,21 +177,10 @@ export const api = {
   deleteChannel: (id: string) => invoke<void>("delete_channel", { id }),
   listDeliveries: (limit?: number) =>
     invoke<DeliveryRow[]>("list_deliveries", { limit: limit ?? 200 }),
-  setArticleFeedback: (articleUrl: string, feedback: "useful" | "noise" | "follow" | "") =>
-    invoke<void>("set_article_feedback", { articleUrl, feedback }),
-  feedbackMetrics: () => invoke<FeedbackMetrics>("feedback_metrics"),
   discordSetToken: (token: string) =>
-    invoke<{
-      username: string;
-      avatar_url: string;
-      id: string;
-      bot: boolean;
-      persisted: boolean;
-    }>("discord_set_token", { token }),
+    invoke<{ username: string; persisted: boolean }>("discord_set_token", { token }),
   discordClearToken: () => invoke<void>("discord_clear_token"),
   discordStatus: () => invoke<DiscordStatus>("discord_status"),
-  discordSetGuild: (guildId: string) =>
-    invoke<void>("discord_set_guild", { guildId }),
   discordListGuilds: () => invoke<Guild[]>("discord_list_guilds"),
   discordListGuildChannels: (guildId: string) =>
     invoke<GuildChannel[]>("discord_list_guild_channels", { guildId }),
@@ -251,14 +208,19 @@ export const api = {
   exportDiagnostics: () => invoke<string>("export_diagnostics"),
   autostartSet: (enabled: boolean) => invoke<void>("autostart_set", { enabled }),
   autostartStatus: () => invoke<boolean>("autostart_status"),
+  listInterestAnswers: () => invoke<InterestAnswer[]>("list_interest_answers"),
+  getWatchPreferences: () => invoke<WatchPreferences>("get_watch_preferences"),
+  saveWatchPreferences: (preferences: WatchPreferences) =>
+    invoke<void>("save_watch_preferences", { preferences }),
+  saveProfile: (answers: InterestAnswer[], preferences: WatchPreferences) =>
+    invoke<void>("save_profile", { answers, preferences }),
+  profileRevisions: () => invoke<ProfileRevision[]>("profile_revisions"),
+  restoreProfileRevision: (id: number) =>
+    invoke<WatchPreferences>("restore_profile_revision", { id }),
+  readProfileDocuments: () => invoke<ProfileDocuments>("read_profile_documents"),
+  generateProfileDocuments: () => invoke<ProfileDocuments>("generate_profile_documents"),
 };
 
 export function onCycleFinished(cb: (report: CycleReport) => void): Promise<UnlistenFn> {
   return listen<CycleReport>("cycle-finished", (e) => cb(e.payload));
-}
-
-/** Coarse cycle stage updates emitted by the engine (`fetch i/n`, `analyse`,
- * `envoi i/n`, `digest`, `termine`). */
-export function onCycleProgress(cb: (msg: string) => void): Promise<UnlistenFn> {
-  return listen<string>("cycle-progress", (e) => cb(e.payload));
 }

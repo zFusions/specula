@@ -26,8 +26,6 @@ const emptyChannel = (guildId: string): ChannelRow => ({
   max_article_age_hours: 48,
   digest_hour: null,
   ping_role_id: null,
-  ping_user_id: null,
-  ping_min_importance: "critical",
   enabled: true,
   last_digest_at: null,
 });
@@ -43,8 +41,6 @@ export function ChannelsSection({ active = true }: Props) {
   const [guilds, setGuilds] = useState<Guild[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [editing, setEditing] = useState<ChannelRow | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refresh = () => {
@@ -84,17 +80,8 @@ export function ChannelsSection({ active = true }: Props) {
   };
 
   const remove = async (id: string) => {
-    setDeleting(true);
-    try {
-      await api.deleteChannel(id);
-      setConfirming(null);
-      refresh();
-    } catch (e) {
-      // Discord-side failure keeps the row — surface it via the confirm UI.
-      window.alert(String(e));
-    } finally {
-      setDeleting(false);
-    }
+    await api.deleteChannel(id);
+    refresh();
   };
 
   if (!active) return null;
@@ -229,20 +216,6 @@ export function ChannelsSection({ active = true }: Props) {
             </div>
           )}
           <div className="space-y-1">
-            <label>{t.channels.pingWhen}</label>
-            <SelectField
-              value={editing.ping_min_importance ?? "critical"}
-              onChange={(v) =>
-                setEditing({ ...editing, ping_min_importance: v })
-              }
-              options={[
-                { value: "critical", label: t.channels.pingWhenCritical },
-                { value: "high", label: t.channels.pingWhenHigh },
-                { value: "off", label: t.channels.pingWhenOff },
-              ]}
-            />
-          </div>
-          <div className="space-y-1">
             <label>{t.channels.pingRole}</label>
             <SelectField
               value={editing.ping_role_id ?? ""}
@@ -255,19 +228,6 @@ export function ChannelsSection({ active = true }: Props) {
                   .filter((r) => !r.managed && r.name !== "@everyone")
                   .map((r) => ({ value: r.id, label: r.name })),
               ]}
-            />
-          </div>
-          <div className="space-y-1">
-            <label>{t.channels.pingUser}</label>
-            <Field
-              placeholder={t.channels.pingUserHint}
-              value={editing.ping_user_id ?? ""}
-              onChange={(e) =>
-                setEditing({
-                  ...editing,
-                  ping_user_id: e.target.value.trim() || null,
-                })
-              }
             />
           </div>
           <div className="col-span-2 flex items-end gap-2 md:col-span-3">
@@ -321,43 +281,16 @@ export function ChannelsSection({ active = true }: Props) {
                     </Badge>
                   </td>
                   <td className="px-4 py-2.5 text-right">
-                    {confirming === c.id ? (
-                      <span className="inline-flex items-center gap-2">
-                        <span className="text-xs text-text-dim">
-                          {t.channels.confirmDelete}
-                        </span>
-                        <Button
-                          variant="danger"
-                          disabled={deleting}
-                          onClick={() => remove(c.id)}
-                        >
-                          {deleting ? <Spinner /> : t.common.yes}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          disabled={deleting}
-                          onClick={() => setConfirming(null)}
-                        >
-                          {t.common.no}
-                        </Button>
-                      </span>
-                    ) : (
-                      <>
-                        <Button
-                          variant="ghost"
-                          className="mr-2"
-                          onClick={() => setEditing({ ...c })}
-                        >
-                          {t.common.edit}
-                        </Button>
-                        <Button
-                          variant="danger"
-                          onClick={() => setConfirming(c.id)}
-                        >
-                          {t.common.delete}
-                        </Button>
-                      </>
-                    )}
+                    <Button
+                      variant="ghost"
+                      className="mr-2"
+                      onClick={() => setEditing({ ...c })}
+                    >
+                      {t.common.edit}
+                    </Button>
+                    <Button variant="danger" onClick={() => remove(c.id)}>
+                      {t.common.delete}
+                    </Button>
                   </td>
                 </tr>
               ))}

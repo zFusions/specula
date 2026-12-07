@@ -19,6 +19,7 @@ pub mod ollama;
 pub mod opml;
 pub mod parser;
 pub mod pipeline;
+pub mod provision;
 pub mod renderer;
 pub mod scorer;
 pub mod store;

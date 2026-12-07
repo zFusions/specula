@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { api, type FeedHealthSummary, type FeedRow, type ThemeRow } from "../lib/ipc";
+import { useEffect, useState } from "react";
+import { api, type FeedRow, type ThemeRow } from "../lib/ipc";
 import { useT } from "../i18n";
 import { Card } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -16,16 +16,12 @@ export default function Feeds() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("");
   const [mode, setMode] = useState<FilterMode>("all");
-  const [health, setHealth] = useState<FeedHealthSummary | null>(null);
-  const [transfer, setTransfer] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const refresh = () =>
-    Promise.all([api.listFeeds(), api.listThemes(), api.feedHealth()])
-      .then(([f, th, summary]) => {
+    Promise.all([api.listFeeds(), api.listThemes()])
+      .then(([f, th]) => {
         setFeeds(f);
         setThemes(th);
-        setHealth(summary);
       })
       .finally(() => setLoading(false));
 
@@ -38,29 +34,6 @@ export default function Feeds() {
   const toggle = async (f: FeedRow) => {
     await api.setFeedEnabled(f.id, !f.enabled);
     setFeeds((fs) => fs.map((x) => (x.id === f.id ? { ...x, enabled: !f.enabled } : x)));
-  };
-
-  const importFile = async (file?: File) => {
-    if (!file) return;
-    try {
-      const report = await api.importOpmlText(await file.text());
-      setTransfer(`${report.imported} flux importé(s), ${report.classified} classé(s), ${report.skipped_existing} déjà présent(s).`);
-      await refresh();
-    } catch (error) {
-      setTransfer(`Import refusé : ${String(error)}`);
-    } finally {
-      if (inputRef.current) inputRef.current.value = "";
-    }
-  };
-
-  const exportFeeds = async () => {
-    const xml = await api.exportOpml();
-    const url = URL.createObjectURL(new Blob([xml], { type: "text/x-opml+xml" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "specula-feeds.opml";
-    link.click();
-    URL.revokeObjectURL(url);
   };
 
   const shown = feeds.filter((f) => {
@@ -120,23 +93,6 @@ export default function Feeds() {
           </button>
         </div>
       </div>
-      <Card className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="section-title" style={{ margin: 0 }}>Migration et santé</h2>
-            <p className="meta" style={{ margin: "4px 0 0" }}>
-              {health ? `${health.active} actifs · ${health.degraded} dégradés · ${health.dead} indisponibles · ${health.never_fetched} à initialiser` : "Chargement de la santé…"}
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <button type="button" className="btn btn--ghost" onClick={() => inputRef.current?.click()}>Importer OPML</button>
-            <button type="button" className="btn btn--ghost" onClick={exportFeeds}>Exporter OPML</button>
-            <input ref={inputRef} type="file" accept=".opml,.xml,text/xml,application/xml" hidden onChange={(e) => importFile(e.target.files?.[0])} />
-          </div>
-        </div>
-        <p className="meta" style={{ margin: 0 }}>Importe tes abonnements depuis Feedly, Inoreader ou tout lecteur RSS compatible : Specula les classe localement et ne modifie jamais tes flux existants.</p>
-        {transfer ? <p className="note-ok" style={{ margin: 0 }}>{transfer}</p> : null}
-      </Card>
       <Card className="data-table-scroll p-0" padded={false}>
         {loading ? (
           <div className="panel-pad">

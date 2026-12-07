@@ -287,7 +287,7 @@ fn run_cycle_cmd(
         (Some(token), Some(guild)) => {
             let client = DiscordClient::new(token)?;
             if provision {
-                provision_guild(&client, &store, guild)?;
+                specula_engine::provision::provision_guild(&client, &store, guild)?;
             }
             Some(client)
         }
@@ -310,8 +310,6 @@ fn run_cycle_cmd(
                 } else {
                     cfg.engine.language.clone()
                 },
-                timeout_seconds: cfg.engine.ollama_timeout_seconds,
-                local_model_dir: Some(specula_engine::config::data_dir()),
             })
         } else {
             None
@@ -379,100 +377,3 @@ fn run_cycle_cmd(
     Ok(())
 }
 
-/// Create the "Specula" category + one realtime channel per theme + a weekly
-/// top-stories channel, then register them as channel rows. Idempotent:
-/// existing Discord channels and DB rows are reused by name.
-fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> Result<()> {
-    let category = client.ensure_category(guild_id, "Specula")?;
-    eprintln!("discord category ready: {category}");
-
-    // One channel-list fetch for all themes + the weekly channel.
-    let wanted: Vec<(specula_engine::store::ThemeRow, String)> = store
-        .themes()?
-        .into_iter()
-        .filter_map(|theme| {
-            let name = specula_engine::discord::discord_channel_name(&theme.name);
-            (!name.is_empty()).then_some((theme, name))
-        })
-        .collect();
-    let mut names: Vec<String> = wanted.iter().map(|(_, n)| n.clone()).collect();
-    names.push("tops-de-la-semaine".into());
-    names.push("tops-du-jour".into());
-    let channels = client.ensure_channels(guild_id, &category, &names)?;
-
-    let mut iter = channels.into_iter();
-    for (theme, chan_name) in &wanted {
-        let (channel_id, _) = iter.next().expect("aligned with names");
-        store.delete_channel_named(guild_id, &theme.name)?;
-        store.upsert_channel(&ChannelRow {
-            id: channel_id.clone(),
-            guild_id: guild_id.to_string(),
-            name: theme.name.clone(),
-            theme_id: Some(theme.id.clone()),
-            category_id: Some(category.clone()),
-            mode: "realtime".into(),
-            template: "standard".into(),
-            min_score: 0.68,
-            max_articles_per_cycle: 6,
-            max_article_age_hours: 48.0,
-            digest_hour: None,
-            ping_role_id: None,
-            ping_user_id: None,
-            ping_min_importance: "critical".into(),
-            enabled: true,
-            last_digest_at: None,
-        })?;
-        eprintln!("channel ready: #{chan_name} ({channel_id})");
-    }
-
-    // Weekly "best of" channel: all themes, top articles of the week,
-    // sent Monday ~13:00 local (digest_hour is UTC).
-    let top_name = "tops-de-la-semaine";
-    let (top_id, _) = iter.next().expect("weekly channel aligned");
-    store.delete_channel_named(guild_id, top_name)?;
-    store.upsert_channel(&ChannelRow {
-        id: top_id.clone(),
-        guild_id: guild_id.to_string(),
-        name: top_name.into(),
-        theme_id: None,
-        category_id: Some(category.clone()),
-        mode: "weekly".into(),
-        template: "standard".into(),
-        min_score: 0.0,
-        max_articles_per_cycle: 10,
-        max_article_age_hours: 48.0,
-        digest_hour: Some(12),
-        ping_role_id: None,
-        ping_user_id: None,
-        ping_min_importance: "critical".into(),
-        enabled: true,
-        last_digest_at: None,
-    })?;
-    eprintln!("weekly channel ready: #{top_name} ({top_id})");
-
-    // Daily "best of" channel: all themes, everything delivered in the
-    // last 24 h, sent every day ~13:00 local (digest_hour is UTC).
-    let day_name = "tops-du-jour";
-    let (day_id, _) = iter.next().expect("daily channel aligned");
-    store.delete_channel_named(guild_id, day_name)?;
-    store.upsert_channel(&ChannelRow {
-        id: day_id.clone(),
-        guild_id: guild_id.to_string(),
-        name: day_name.into(),
-        theme_id: None,
-        category_id: Some(category),
-        mode: "daily".into(),
-        template: "standard".into(),
-        min_score: 0.0,
-        max_articles_per_cycle: 15,
-        max_article_age_hours: 48.0,
-        digest_hour: Some(12),
-        ping_role_id: None,
-        ping_user_id: None,
-        ping_min_importance: "critical".into(),
-        enabled: true,
-        last_digest_at: None,
-    })?;
-    eprintln!("daily channel ready: #{day_name} ({day_id})");
-    Ok(())
-}

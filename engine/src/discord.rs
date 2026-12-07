@@ -188,11 +188,8 @@ impl DiscordClient {
                 .filter_map(|(i, c)| {
                     let is_text = c["type"].as_i64() == Some(0);
                     let parent = c["parent_id"].as_str().unwrap_or("");
-                    let cname = c["name"].as_str().unwrap_or("");
-                    (is_text
-                        && specula_parents.contains(parent)
-                        && cname.eq_ignore_ascii_case(&wanted))
-                    .then_some(i)
+                    let cname = discord_channel_name(c["name"].as_str().unwrap_or(""));
+                    (is_text && specula_parents.contains(parent) && cname == wanted).then_some(i)
                 })
                 .collect();
 
@@ -385,19 +382,32 @@ impl DiscordClient {
 
 /// Discord channel names: lowercase, spaces → dashes, limited charset.
 pub fn discord_channel_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
-                c
-            } else if c.is_whitespace() || c == ' ' {
-                '-'
-            } else {
-                c.to_ascii_lowercase()
+    let mut out = String::new();
+    let mut last_hyphen = false;
+    for c in name.chars() {
+        let mapped = if c.is_ascii_alphanumeric() {
+            Some(c.to_ascii_lowercase())
+        } else if c.is_alphanumeric() {
+            c.to_lowercase().next()
+        } else if c.is_whitespace() || c == '_' || c == '-' || c == '&' || c == '/' || c == '.' {
+            Some('-')
+        } else {
+            None
+        };
+        let Some(ch) = mapped else {
+            continue;
+        };
+        if ch == '-' {
+            if !last_hyphen && !out.is_empty() {
+                out.push('-');
+                last_hyphen = true;
             }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
+        } else {
+            out.push(ch);
+            last_hyphen = false;
+        }
+    }
+    out.trim_matches('-').to_string()
 }
 
 /// Outcome of one HTTP attempt: Ok(Value) success, Err(Duration) = wait & retry.

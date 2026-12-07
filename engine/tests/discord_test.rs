@@ -216,6 +216,14 @@ fn ensure_channels_consolidates_duplicate_categories() {
 }
 
 #[test]
+fn discord_channel_name_normalizes_ampersand() {
+    assert_eq!(
+        specula_engine::discord::discord_channel_name("Systèmes & plateformes"),
+        "systèmes-plateformes"
+    );
+}
+
+#[test]
 fn sends_authorization_header() {
     let seen = Arc::new(Mutex::new(None::<String>));
     let s = seen.clone();

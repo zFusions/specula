@@ -57,15 +57,6 @@ pub struct EngineSection {
 pub struct DiscordSection {
     #[serde(default)]
     pub guild_id: Option<String>,
-    /// Cached bot profile from the last successful token validation — lets
-    /// the UI render instantly without hitting the Discord API on every
-    /// screen visit (which queue behind cycles and look like a reset).
-    #[serde(default)]
-    pub bot_username: Option<String>,
-    #[serde(default)]
-    pub bot_avatar_url: Option<String>,
-    #[serde(default)]
-    pub bot: Option<bool>,
     /// Webhook fallback for testing before guild setup (never logged).
     #[serde(default, skip_serializing)]
     pub test_webhook_url: Option<String>,
@@ -87,10 +78,10 @@ fn default_ollama_url() -> String {
     "http://localhost:11434".into()
 }
 fn default_ollama_model() -> String {
-    "gemma3:1b-it-qat".into()
+    "qwen3:0.6b".into()
 }
 fn default_ollama_timeout() -> u64 {
-    180
+    60
 }
 
 impl Default for EngineSection {
@@ -102,7 +93,7 @@ impl Default for EngineSection {
             retention_days: default_retention(),
             dedup_window_hours: default_dedup_window(),
             language: String::new(),
-            ollama_enabled: true,
+            ollama_enabled: false,
             ollama_url: default_ollama_url(),
             ollama_model: default_ollama_model(),
             ollama_timeout_seconds: default_ollama_timeout(),

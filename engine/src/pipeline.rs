@@ -121,7 +121,20 @@ pub fn run_cycle(
             return report;
         }
     };
-    let channels = store.channels(true).unwrap_or_default();
+    let active_theme_ids: std::collections::HashSet<String> = store
+        .active_theme_ids()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let channels: Vec<_> = store
+        .channels(true)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|channel| match channel.theme_id.as_deref() {
+            None => true,
+            Some(theme_id) => active_theme_ids.contains(theme_id),
+        })
+        .collect();
     let themes = store.themes().unwrap_or_default();
     let theme_profiles: HashMap<String, ThemeProfile> = themes
         .iter()
@@ -272,6 +285,8 @@ pub fn run_cycle(
 
     let realtime_total = channels.iter().filter(|c| c.mode == "realtime").count();
     let mut realtime_idx = 0usize;
+    let mut sent_url_this_cycle: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     for channel in &channels {
         if channel.mode != "realtime" {
             continue; // daily/weekly digests handled below
@@ -377,7 +392,7 @@ pub fn run_cycle(
             score.priority_score = (score.priority_score + corroboration).min(1.0);
             if candidate.source_count > 1 {
                 score.reasons.push(format!(
-                    "corroborated by {} independent feeds",
+                    "confirmé par {} flux indépendants",
                     candidate.source_count
                 ));
             }
@@ -386,6 +401,9 @@ pub fn run_cycle(
         scored.truncate(channel.max_articles_per_cycle.max(0) as usize);
 
         for (cand, mut scored_article) in scored {
+            if sent_url_this_cycle.contains(&cand.url_hash) {
+                continue;
+            }
             // Enrich image once per article (cache inside enricher).
             if scored_article.article.image.is_none() {
                 if let Some(img) =
@@ -476,6 +494,7 @@ pub fn run_cycle(
             match discord.send_channel_message(&channel.id, &payload) {
                 Ok(msg) => {
                     let _ = store.delivery_confirm(delivery_id, &msg.id);
+                    sent_url_this_cycle.insert(cand.url_hash.clone());
                     report.sent.push(SentRecord {
                         channel_id: channel.id.clone(),
                         channel_name: channel.name.clone(),

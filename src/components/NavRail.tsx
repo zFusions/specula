@@ -4,8 +4,8 @@ import {
   Rss,
   MessageSquare,
   History,
-  Settings,
   UserRound,
+  Settings,
   type LucideIcon,
 } from "lucide-react";
 import { useT } from "../i18n";
@@ -23,6 +23,7 @@ const ITEMS: { id: Screen; icon: LucideIcon }[] = [
   { id: "feeds", icon: Rss },
   { id: "discord", icon: MessageSquare },
   { id: "history", icon: History },
+  { id: "profile", icon: UserRound },
   { id: "settings", icon: Settings },
 ];
 
@@ -64,17 +65,9 @@ export function NavRail({ screen, onNav }: Props) {
           );
         })}
       </div>
-      <button
-        type="button"
-        onClick={() => onNav("profile")}
-        className="rail-item rail-profile"
-        aria-current={screen === "profile" ? "page" : undefined}
-      >
-        <span className="rail-icon"><UserRound size={18} strokeWidth={1.75} /></span>
-        <span className="rail-label">{t.nav.profile}</span>
-      </button>
       <p className="rail-foot">
         Sans cloud · données sur ce PC
+        <span className="rail-hint">Alt+1…7 navigation</span>
       </p>
     </nav>
   );

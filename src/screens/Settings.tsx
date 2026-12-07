@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { SPECULA_OLLAMA_MODEL } from "../constants/ollama";
 import { api, type EngineConfig } from "../lib/ipc";
 import { useT } from "../i18n";
-import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Spinner } from "../components/ui/Spinner";
@@ -15,6 +14,11 @@ export default function Settings() {
   const [saved, setSaved] = useState(false);
   const [schedEnabled, setSchedEnabled] = useState(true);
   const [autoStart, setAutoStart] = useState(false);
+  const [ollama, setOllama] = useState<{
+    enabled: boolean;
+    available: boolean;
+    model?: string;
+  } | null>(null);
   const [diagPath, setDiagPath] = useState<string | null>(null);
 
   useEffect(() => {
@@ -26,6 +30,7 @@ export default function Settings() {
     }).catch(() => {});
     api.schedulerStatus().then((s) => setSchedEnabled(s.enabled)).catch(() => {});
     api.autostartStatus().then(setAutoStart).catch(() => {});
+    api.ollamaStatus().then(setOllama).catch(() => {});
   }, []);
 
   if (!cfg) {
@@ -46,7 +51,6 @@ export default function Settings() {
       ...cfg,
       engine: {
         ...cfg.engine,
-        ollama_enabled: true,
         ollama_model: SPECULA_OLLAMA_MODEL,
       },
     };
@@ -56,6 +60,7 @@ export default function Settings() {
     await api.autostartSet(autoStart);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
+    api.ollamaStatus().then(setOllama).catch(() => {});
   };
 
   return (
@@ -125,15 +130,46 @@ export default function Settings() {
       <Card>
         <h2 className="section-title card-title">{t.settings.sectionAi}</h2>
         <div className="setting-group">
-          <div className="setting-row">
-            <div className="setting-row__copy">
-              <span className="setting-row__label">{t.settings.ollamaEnabled}</span>
-              <span className="setting-row__hint">{t.settings.ollamaAlwaysOn}</span>
-            </div>
-            <Badge tone="ok">{t.settings.ollamaAlwaysOnBadge}</Badge>
-          </div>
+          <Toggle
+            checked={cfg.engine.ollama_enabled}
+            onChange={(v) => set("ollama_enabled", v)}
+            label={t.settings.ollamaEnabled}
+          />
         </div>
+        {cfg.engine.ollama_enabled && (
+          <div className="form-grid form-grid--spaced">
+            <div className="field-block">
+              <span className="setting-row__label">{t.settings.ollamaModel}</span>
+              <p className="ollama-model-fixed" id="cfg-ollama-model">
+                <code>{SPECULA_OLLAMA_MODEL}</code>
+                <span className="meta"> — {t.settings.ollamaModelFixed}</span>
+              </p>
+            </div>
+            <div className="field-block">
+              <label htmlFor="cfg-ollama-url">{t.settings.ollamaUrl}</label>
+              <Field
+                id="cfg-ollama-url"
+                value={cfg.engine.ollama_url}
+                onChange={(e) => set("ollama_url", e.target.value)}
+                placeholder="http://localhost:11434"
+              />
+            </div>
+          </div>
+        )}
         <p className="field-hint">{t.settings.ollamaHint}</p>
+        {ollama?.enabled && (
+          <p
+            className={
+              ollama.available
+                ? "status-pill status-pill--ok"
+                : "status-pill status-pill--warn"
+            }
+          >
+            {ollama.available
+              ? `Ollama OK — ${ollama.model ?? SPECULA_OLLAMA_MODEL}`
+              : t.settings.ollamaOffline}
+          </p>
+        )}
       </Card>
 
       <Card>

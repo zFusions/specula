@@ -13,7 +13,9 @@ use specula_engine::config::{self, EngineConfig};
 use specula_engine::discord::DiscordClient;
 use specula_engine::fetcher::HttpClient;
 use specula_engine::pipeline::{self, CycleOptions, CycleReport};
-use specula_engine::store::{ChannelRow, Store};
+use specula_engine::store::{
+    ChannelRow, InterestAnswer, ProfileDocuments, ProfileRevision, Store, WatchPreferences,
+};
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -62,40 +64,48 @@ fn load_config(state: &AppState) -> EngineConfig {
     EngineConfig::load(&state.config_path).unwrap_or_default()
 }
 
-fn refresh_profile_snapshot(state: &AppState) {
-    if let Err(error) = state.store.write_profile_snapshot(&state.data_dir) {
-        tracing::warn!(error = %error, "could not refresh local profile files");
-    }
-}
-
 fn http_client() -> Result<HttpClient, String> {
     HttpClient::new(false).map_err(|e| e.to_string())
 }
 
-fn cycle_options(cfg: &EngineConfig, data_dir: &std::path::Path) -> CycleOptions {
+fn cycle_options(cfg: &EngineConfig) -> CycleOptions {
     CycleOptions {
         send_backfill: cfg.engine.send_backfill,
         dry_run: false,
         max_article_age_hours: cfg.engine.max_article_age_hours,
         dedup_window_hours: cfg.engine.dedup_window_hours,
         retention_days: cfg.engine.retention_days,
-        ollama: Some(specula_engine::ollama::OllamaConfig {
-            url: cfg.engine.ollama_url.clone(),
-            model: cfg.engine.ollama_model.clone(),
-            language: if cfg.engine.language.is_empty() {
-                "fr".into()
-            } else {
-                cfg.engine.language.clone()
-            },
-            timeout_seconds: cfg.engine.ollama_timeout_seconds,
-            local_model_dir: Some(data_dir.to_path_buf()),
-        }),
+        ollama: if cfg.engine.ollama_enabled {
+            Some(specula_engine::ollama::OllamaConfig {
+                url: cfg.engine.ollama_url.clone(),
+                model: cfg.engine.ollama_model.clone(),
+                language: if cfg.engine.language.is_empty() {
+                    "fr".into()
+                } else {
+                    cfg.engine.language.clone()
+                },
+            })
+        } else {
+            None
+        },
     }
 }
 
 /// Discord token resolution order: env → keychain → session cache (§4.5).
 fn discord_token(state: &AppState) -> Option<String> {
-    resolve_discord_token(&state.token_cache)
+    if let Ok(t) = std::env::var("SPECULA_DISCORD_TOKEN") {
+        if !t.trim().is_empty() {
+            return Some(t.trim().to_string());
+        }
+    }
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        if let Ok(t) = entry.get_password() {
+            if !t.trim().is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    state.token_cache.lock().unwrap().clone()
 }
 
 fn discord_client(state: &AppState) -> Result<Option<DiscordClient>, String> {
@@ -106,11 +116,7 @@ fn discord_client(state: &AppState) -> Result<Option<DiscordClient>, String> {
 }
 
 /// One full cycle. Shared by the manual command, the scheduler and the tray.
-fn run_cycle_core_with(
-    state: &AppState,
-    dry_run: bool,
-    app: Option<&tauri::AppHandle>,
-) -> Result<CycleReport, String> {
+fn run_cycle_core(state: &AppState, dry_run: bool) -> Result<CycleReport, String> {
     if state.cycle_running.swap(true, Ordering::SeqCst) {
         return Err("a cycle is already running".into());
     }
@@ -118,22 +124,10 @@ fn run_cycle_core_with(
         let cfg = load_config(state);
         let http = http_client()?;
         let discord = discord_client(state)?;
-        let mut opts = cycle_options(&cfg, &state.data_dir);
+        let mut opts = cycle_options(&cfg);
         opts.dry_run = dry_run || discord.is_none();
-        // Coarse stage updates → "cycle-progress" events so the UI can show
-        // the cycle is alive instead of an unexplained long spinner.
-        let progress = |msg: &str| {
-            if let Some(a) = app {
-                let _ = a.emit("cycle-progress", msg);
-            }
-        };
-        let report = pipeline::run_cycle(
-            &state.store,
-            &http,
-            discord.as_ref(),
-            &opts,
-            Some(&progress),
-        );
+        let report =
+            pipeline::run_cycle(&state.store, &http, discord.as_ref(), &opts, None);
         let _ = state
             .store
             .state_set(STATE_LAST_CYCLE, &specula_engine::timeutil::now_rfc3339());
@@ -142,6 +136,18 @@ fn run_cycle_core_with(
     })();
     state.cycle_running.store(false, Ordering::SeqCst);
     result
+}
+
+fn discord_display_name(user: &serde_json::Value) -> String {
+    if let Some(name) = user.get("global_name").and_then(|v| v.as_str()) {
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    user.get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bot")
+        .to_string()
 }
 
 fn discord_name(name: &str) -> String {
@@ -172,11 +178,7 @@ fn discord_name(name: &str) -> String {
 struct DiscordStatus {
     configured: bool,
     username: Option<String>,
-    avatar_url: Option<String>,
-    bot: Option<bool>,
     persisted: bool,
-    /// Guild locked in config — restored instantly on screen open.
-    guild_id: Option<String>,
 }
 
 #[tauri::command]
@@ -195,8 +197,6 @@ fn app_info(state: tauri::State<'_, AppState>) -> serde_json::Value {
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": state.data_dir.to_string_lossy(),
         "db_path": config::default_db_path().to_string_lossy(),
-        "profile_json": state.data_dir.join("specula-profile.json").to_string_lossy(),
-        "profile_markdown": state.data_dir.join("specula-profile.md").to_string_lossy(),
     })
 }
 
@@ -212,163 +212,11 @@ async fn import_catalog(state: tauri::State<'_, AppState>) -> Result<serde_json:
     .map_err(|e| e.to_string())?
 }
 
-/// Import subscriptions selected by the user in the WebView. Parsing and
-/// classification are local; this command never fetches a feed.
-#[tauri::command]
-async fn import_opml_text(
-    state: tauri::State<'_, AppState>,
-    text: String,
-) -> Result<specula_engine::discoverer::ImportReport, String> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let feeds = specula_engine::opml::parse_opml(&text).map_err(|e| e.to_string())?;
-        specula_engine::discoverer::import_opml(&store, &feeds).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn export_opml(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    let feeds = state.store.all_feeds().map_err(|e| e.to_string())?;
-    let exported = feeds
-        .into_iter()
-        .filter(|feed| feed.enabled)
-        .map(|feed| specula_engine::opml::OpmlFeed {
-            name: feed.name,
-            feed_url: feed.feed_url,
-            site_url: feed.site_url,
-            groups: feed.themes,
-        })
-        .collect::<Vec<_>>();
-    Ok(specula_engine::opml::render_opml(&exported))
-}
-
-#[tauri::command]
-fn feed_health(
-    state: tauri::State<'_, AppState>,
-) -> Result<specula_engine::store::FeedHealthSummary, String> {
-    state.store.feed_health_summary().map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 fn list_themes(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<specula_engine::store::ThemeRow>, String> {
     state.store.themes().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn set_theme_preference(
-    state: tauri::State<'_, AppState>,
-    theme_id: String,
-    preference: String,
-) -> Result<(), String> {
-    state
-        .store
-        .set_theme_preference(&theme_id, &preference)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(())
-}
-
-#[tauri::command]
-fn list_interest_answers(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<specula_engine::store::InterestAnswer>, String> {
-    state.store.interest_answers().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_interest_answers(
-    state: tauri::State<'_, AppState>,
-    answers: Vec<specula_engine::store::InterestAnswer>,
-) -> Result<(), String> {
-    state
-        .store
-        .replace_interest_answers(&answers)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(())
-}
-
-#[tauri::command]
-fn save_profile(
-    state: tauri::State<'_, AppState>,
-    answers: Vec<specula_engine::store::InterestAnswer>,
-    preferences: specula_engine::store::WatchPreferences,
-) -> Result<(), String> {
-    state
-        .store
-        .replace_interest_answers(&answers)
-        .map_err(|e| e.to_string())?;
-    state
-        .store
-        .save_watch_preferences(&preferences)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(())
-}
-
-#[tauri::command]
-fn get_watch_preferences(
-    state: tauri::State<'_, AppState>,
-) -> Result<specula_engine::store::WatchPreferences, String> {
-    state.store.watch_preferences().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_watch_preferences(
-    state: tauri::State<'_, AppState>,
-    preferences: specula_engine::store::WatchPreferences,
-) -> Result<(), String> {
-    state
-        .store
-        .save_watch_preferences(&preferences)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(())
-}
-
-#[tauri::command]
-fn profile_revisions(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<specula_engine::store::ProfileRevision>, String> {
-    state.store.profile_revisions().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn restore_profile_revision(
-    state: tauri::State<'_, AppState>,
-    id: i64,
-) -> Result<specula_engine::store::WatchPreferences, String> {
-    let preferences = state
-        .store
-        .restore_profile_revision(id)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(preferences)
-}
-
-#[tauri::command]
-fn set_article_feedback(
-    state: tauri::State<'_, AppState>,
-    article_url: String,
-    feedback: String,
-) -> Result<(), String> {
-    state
-        .store
-        .set_article_feedback(&article_url, &feedback)
-        .map_err(|e| e.to_string())?;
-    refresh_profile_snapshot(&state);
-    Ok(())
-}
-
-#[tauri::command]
-fn feedback_metrics(
-    state: tauri::State<'_, AppState>,
-) -> Result<specula_engine::store::FeedbackMetrics, String> {
-    state.store.feedback_metrics().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -394,11 +242,7 @@ fn set_feed_enabled(
 fn list_channels(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<specula_engine::store::ChannelRow>, String> {
-    let mut channels = state.store.channels(false).map_err(|e| e.to_string())?;
-    // Deduplicate by id — UI can show duplicates if refresh is called multiple times
-    let mut seen = std::collections::HashSet::new();
-    channels.retain(|c| seen.insert(c.id.clone()));
-    Ok(channels)
+    state.store.channels(false).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -412,32 +256,9 @@ fn upsert_channel(
         .map_err(|e| e.to_string())
 }
 
-/// Delete a channel row AND the Discord channel it points to. The Discord
-/// side runs first: if it fails for a reason other than "already gone",
-/// the local row is kept so the user can retry instead of losing track of
-/// a salon that still exists on Discord.
 #[tauri::command]
-async fn delete_channel(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    let store = state.store.clone();
-    let token = discord_token(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        // Only snowflake ids are real Discord channels — `local-*` rows and
-        // webhooks-only setups have nothing to delete upstream.
-        let is_discord_id = !id.is_empty() && id.chars().all(|c| c.is_ascii_digit());
-        if is_discord_id {
-            if let Some(t) = token {
-                let client = DiscordClient::new(&t).map_err(|e| e.to_string())?;
-                match client.delete_channel(&id) {
-                    Ok(()) => {}
-                    Err(specula_engine::EngineError::Discord { status: 404, .. }) => {}
-                    Err(e) => return Err(format!("discord: {e}")),
-                }
-            }
-        }
-        store.delete_channel(&id).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+fn delete_channel(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    state.store.delete_channel(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -451,31 +272,129 @@ fn list_deliveries(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_interest_answers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<InterestAnswer>, String> {
+    state.store.interest_answers().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_watch_preferences(state: tauri::State<'_, AppState>) -> Result<WatchPreferences, String> {
+    state.store.watch_preferences().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_watch_preferences(
+    state: tauri::State<'_, AppState>,
+    preferences: WatchPreferences,
+) -> Result<(), String> {
+    state
+        .store
+        .save_watch_preferences(&preferences)
+        .map_err(|e| e.to_string())?;
+    let _ = state.store.write_profile_snapshot(&state.data_dir);
+    Ok(())
+}
+
+#[tauri::command]
+fn save_profile(
+    state: tauri::State<'_, AppState>,
+    answers: Vec<InterestAnswer>,
+    mut preferences: WatchPreferences,
+) -> Result<(), String> {
+    state
+        .store
+        .replace_interest_answers(&answers)
+        .map_err(|e| e.to_string())?;
+    if preferences.active_theme_ids.is_empty() {
+        preferences.active_theme_ids =
+            specula_engine::store::derive_active_theme_ids(&answers);
+    }
+    state
+        .store
+        .save_watch_preferences(&preferences)
+        .map_err(|e| e.to_string())?;
+    let _ = state.store.write_profile_snapshot(&state.data_dir);
+    Ok(())
+}
+
+#[tauri::command]
+fn profile_revisions(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ProfileRevision>, String> {
+    state.store.profile_revisions().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_profile_revision(
+    state: tauri::State<'_, AppState>,
+    id: i64,
+) -> Result<WatchPreferences, String> {
+    let preferences = state
+        .store
+        .restore_profile_revision(id)
+        .map_err(|e| e.to_string())?;
+    let _ = state.store.write_profile_snapshot(&state.data_dir);
+    Ok(preferences)
+}
+
+#[tauri::command]
+fn read_profile_documents(
+    state: tauri::State<'_, AppState>,
+) -> Result<ProfileDocuments, String> {
+    state
+        .store
+        .read_profile_documents(&state.data_dir)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn generate_profile_documents(
+    state: tauri::State<'_, AppState>,
+) -> Result<ProfileDocuments, String> {
+    let store = state.store.clone();
+    let data_dir = state.data_dir.clone();
+    let cfg = load_config(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let fallback = store.fallback_profile_documents().map_err(|e| e.to_string())?;
+        let docs = if cfg.engine.ollama_enabled {
+            let client = specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
+                url: cfg.engine.ollama_url.clone(),
+                model: cfg.engine.ollama_model.clone(),
+                language: if cfg.engine.language.is_empty() {
+                    "fr".into()
+                } else {
+                    cfg.engine.language.clone()
+                },
+            })
+            .map_err(|e| e.to_string())?;
+            let answers = store.interest_answers().map_err(|e| e.to_string())?;
+            let preferences = store.watch_preferences().map_err(|e| e.to_string())?;
+            client
+                .generate_profile_documents(&answers, &preferences, fallback)
+                .map_err(|e| e.to_string())?
+        } else {
+            fallback
+        };
+        store
+            .write_profile_documents(
+                &data_dir,
+                &docs.profile_markdown,
+                &docs.keywords_markdown,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(docs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 struct TokenResult {
     username: String,
-    avatar_url: String,
-    id: String,
-    bot: bool,
     /// false = session-only (no OS keychain available, §4.5).
     persisted: bool,
-}
-
-/// Token resolution usable from a 'static closure (env → keychain → cache).
-fn resolve_discord_token(token_cache: &Arc<Mutex<Option<String>>>) -> Option<String> {
-    if let Ok(t) = std::env::var("SPECULA_DISCORD_TOKEN") {
-        if !t.trim().is_empty() {
-            return Some(t.trim().to_string());
-        }
-    }
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        if let Ok(t) = entry.get_password() {
-            if !t.trim().is_empty() {
-                return Some(t);
-            }
-        }
-    }
-    token_cache.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -487,40 +406,20 @@ async fn discord_set_token(
     if token.is_empty() {
         return Err("empty token".into());
     }
-    let token_cache = state.token_cache.clone();
-    let config_path = state.config_path.clone();
-    // Blocking HTTP + keychain must not run on the async executor.
-    tauri::async_runtime::spawn_blocking(move || {
-        let client = DiscordClient::new(&token).map_err(|e| e.to_string())?;
-        // Validate against Discord before storing anything.
-        let user = client.validate_token().map_err(|e| e.to_string())?;
-        let username = user["username"].as_str().unwrap_or("unknown").to_string();
-        let avatar_url = DiscordClient::avatar_url_for(&user);
-        let id = user["id"].as_str().unwrap_or_default().to_string();
-        let bot = user["bot"].as_bool().unwrap_or(false);
+    // Validate against Discord before storing anything.
+    let client = DiscordClient::new(&token).map_err(|e| e.to_string())?;
+    let user = client.validate_token().map_err(|e| e.to_string())?;
+    let username = discord_display_name(&user);
 
-        let persisted = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-            Ok(entry) => entry.set_password(&token).is_ok(),
-            Err(_) => false,
-        };
-        // Cache the profile so discord_status never needs the API again.
-        if let Ok(mut cfg) = EngineConfig::load(&config_path) {
-            cfg.discord.bot_username = Some(username.clone());
-            cfg.discord.bot_avatar_url = Some(avatar_url.clone());
-            cfg.discord.bot = Some(bot);
-            let _ = cfg.save(&config_path);
-        }
-        *token_cache.lock().unwrap() = Some(token);
-        Ok(TokenResult {
-            username,
-            avatar_url,
-            id,
-            bot,
-            persisted,
-        })
+    let persisted = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        Ok(entry) => entry.set_password(&token).is_ok(),
+        Err(_) => false,
+    };
+    *state.token_cache.lock().unwrap() = Some(token);
+    Ok(TokenResult {
+        username,
+        persisted,
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -528,50 +427,31 @@ fn discord_clear_token(state: tauri::State<'_, AppState>) -> Result<(), String> 
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
         let _ = entry.delete_credential();
     }
-    if let Ok(mut cfg) = EngineConfig::load(&state.config_path) {
-        cfg.discord.bot_username = None;
-        cfg.discord.bot_avatar_url = None;
-        cfg.discord.bot = None;
-        let _ = cfg.save(&state.config_path);
-    }
     *state.token_cache.lock().unwrap() = None;
     Ok(())
 }
 
 #[tauri::command]
-fn discord_status(state: tauri::State<'_, AppState>) -> Result<DiscordStatus, String> {
-    // No HTTP here on purpose: profile + guild come from config/keychain so
-    // the screen renders instantly. A validate_token call used to queue
-    // behind running cycles (shared rate-limit gate) and made the whole
-    // Discord page look reset for ~30 s on every visit.
-    let cfg = load_config(&state);
+fn discord_status(state: tauri::State<'_, AppState>) -> DiscordStatus {
     let persisted = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
         .and_then(|e| e.get_password())
         .map(|t| !t.trim().is_empty())
         .unwrap_or(false);
-    let token = resolve_discord_token(&state.token_cache);
-    Ok(DiscordStatus {
-        configured: token.is_some(),
-        username: cfg.discord.bot_username.clone(),
-        avatar_url: cfg.discord.bot_avatar_url.clone(),
-        bot: cfg.discord.bot,
-        persisted,
-        guild_id: cfg.discord.guild_id.clone(),
-    })
-}
-
-/// Lock (or clear, with an empty id) the guild Specula posts to. Persisted
-/// in config.toml so the Discord screen restores it instantly.
-#[tauri::command]
-fn discord_set_guild(state: tauri::State<'_, AppState>, guild_id: String) -> Result<(), String> {
-    let mut cfg = load_config(&state);
-    let trimmed = guild_id.trim();
-    cfg.discord.guild_id = if trimmed.is_empty() {
-        None
+    let configured = discord_token(&state).is_some();
+    let username = if configured {
+        discord_client(&state)
+            .ok()
+            .flatten()
+            .and_then(|c| c.validate_token().ok())
+            .map(|user| discord_display_name(&user))
     } else {
-        Some(trimmed.to_string())
+        None
     };
-    cfg.save(&state.config_path).map_err(|e| e.to_string())
+    DiscordStatus {
+        configured,
+        username,
+        persisted,
+    }
 }
 
 #[tauri::command]
@@ -628,129 +508,21 @@ async fn provision_guild(
     let token = discord_token(&state).ok_or("no Discord token configured")?;
     tauri::async_runtime::spawn_blocking(move || {
         let client = DiscordClient::new(&token).map_err(|e| e.to_string())?;
-        let category = client
-            .ensure_category(&guild_id, "Specula")
+        specula_engine::provision::provision_guild(&client, &store, &guild_id)
             .map_err(|e| e.to_string())?;
-        let themes = store.themes().map_err(|e| e.to_string())?;
-        // Pair each theme with its channel name up front so the batch call
-        // stays aligned — one channel list fetch for the whole provision.
-        let wanted: Vec<(&specula_engine::store::ThemeRow, String)> = themes
-            .iter()
-            .filter_map(|theme| {
-                let name = discord_name(&theme.name);
-                (!name.is_empty()).then_some((theme, name))
+        let created: Vec<serde_json::Value> = store
+            .channels(false)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|c| c.guild_id == guild_id)
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "theme_id": c.theme_id,
+                })
             })
             .collect();
-        let mut names: Vec<String> = wanted.iter().map(|(_, n)| n.clone()).collect();
-        names.push("tops-de-la-semaine".into());
-        names.push("tops-du-jour".into());
-        let channels = client
-            .ensure_channels(&guild_id, &category, &names)
-            .map_err(|e| e.to_string())?;
-        let mut created = Vec::new();
-        for ((channel_id, _), (theme, _)) in channels.iter().zip(wanted.iter()) {
-            // A recreated Discord channel gets a new id — drop any stale row
-            // for the same (guild, name) or UNIQUE(guild_id, name) rejects us.
-            store
-                .delete_channel_named(&guild_id, &theme.name)
-                .map_err(|e| e.to_string())?;
-            store
-                .upsert_channel(&ChannelRow {
-                    id: channel_id.clone(),
-                    guild_id: guild_id.clone(),
-                    name: theme.name.clone(),
-                    theme_id: Some(theme.id.clone()),
-                    category_id: Some(category.clone()),
-                    mode: "realtime".into(),
-                    template: "standard".into(),
-                    // Quality floor: only the best-scored articles per cycle.
-                    min_score: 0.68,
-                    max_articles_per_cycle: 6,
-                    max_article_age_hours: 48.0,
-                    digest_hour: None,
-                    ping_role_id: None,
-                    ping_user_id: None,
-                    ping_min_importance: "critical".into(),
-                    enabled: true,
-                    last_digest_at: None,
-                })
-                .map_err(|e| e.to_string())?;
-            created.push(serde_json::json!({
-                "id": channel_id,
-                "name": theme.name,
-                "theme_id": theme.id,
-            }));
-        }
-
-        // Weekly "best of" channel: top articles of the week, all themes,
-        // sent Monday ~13:00 local (digest_hour is UTC).
-        let (top_id, _) = channels
-            .get(wanted.len())
-            .expect("weekly channel aligned with names");
-        let top_name = "tops-de-la-semaine";
-        store
-            .delete_channel_named(&guild_id, top_name)
-            .map_err(|e| e.to_string())?;
-        store
-            .upsert_channel(&ChannelRow {
-                id: top_id.clone(),
-                guild_id: guild_id.clone(),
-                name: top_name.into(),
-                theme_id: None,
-                category_id: Some(category.clone()),
-                mode: "weekly".into(),
-                template: "standard".into(),
-                min_score: 0.0,
-                max_articles_per_cycle: 10,
-                max_article_age_hours: 168.0,
-                digest_hour: Some(12),
-                ping_role_id: None,
-                ping_user_id: None,
-                ping_min_importance: "critical".into(),
-                enabled: true,
-                last_digest_at: None,
-            })
-            .map_err(|e| e.to_string())?;
-        created.push(serde_json::json!({
-            "id": top_id,
-            "name": top_name,
-            "theme_id": serde_json::Value::Null,
-        }));
-
-        // Daily "best of" channel: everything delivered in the last 24 h,
-        // sent every day ~13:00 local (digest_hour is UTC).
-        let (day_id, _) = channels
-            .get(wanted.len() + 1)
-            .expect("daily channel aligned with names");
-        let day_name = "tops-du-jour";
-        store
-            .delete_channel_named(&guild_id, day_name)
-            .map_err(|e| e.to_string())?;
-        store
-            .upsert_channel(&ChannelRow {
-                id: day_id.clone(),
-                guild_id: guild_id.clone(),
-                name: day_name.into(),
-                theme_id: None,
-                category_id: Some(category.clone()),
-                mode: "daily".into(),
-                template: "standard".into(),
-                min_score: 0.0,
-                max_articles_per_cycle: 15,
-                max_article_age_hours: 48.0,
-                digest_hour: Some(12),
-                ping_role_id: None,
-                ping_user_id: None,
-                ping_min_importance: "critical".into(),
-                enabled: true,
-                last_digest_at: None,
-            })
-            .map_err(|e| e.to_string())?;
-        created.push(serde_json::json!({
-            "id": day_id,
-            "name": day_name,
-            "theme_id": serde_json::Value::Null,
-        }));
         let _ = app.emit("channels-changed", ());
         Ok(created)
     })
@@ -773,13 +545,8 @@ async fn run_cycle(
         cycle_running: state.cycle_running.clone(),
         scheduler_last_run: state.scheduler_last_run.clone(),
     };
-    let app_for_cycle = app.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
-        run_cycle_core_ref(
-            &shared_state,
-            dry_run.unwrap_or(false),
-            Some(&app_for_cycle),
-        )
+        run_cycle_core_ref(&shared_state, dry_run.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -812,12 +579,8 @@ impl AppStateRef {
     }
 }
 
-fn run_cycle_core_ref(
-    state: &AppStateRef,
-    dry_run: bool,
-    app: Option<&tauri::AppHandle>,
-) -> Result<CycleReport, String> {
-    run_cycle_core_with(&state.as_state(), dry_run, app)
+fn run_cycle_core_ref(state: &AppStateRef, dry_run: bool) -> Result<CycleReport, String> {
+    run_cycle_core(&state.as_state(), dry_run)
 }
 
 #[tauri::command]
@@ -852,15 +615,12 @@ fn set_scheduler_enabled(state: tauri::State<'_, AppState>, enabled: bool) -> Re
 async fn ollama_list_models(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
     let cfg = load_config(&state);
     let url = cfg.engine.ollama_url.clone();
-    let timeout = cfg.engine.ollama_timeout_seconds;
     tauri::async_runtime::spawn_blocking(move || {
         let client =
             specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
                 url,
                 model: String::new(),
                 language: String::new(),
-                timeout_seconds: timeout,
-                local_model_dir: None,
             })
             .map_err(|e| e.to_string())?;
         client.list_models().map_err(|e| e.to_string())
@@ -872,19 +632,18 @@ async fn ollama_list_models(state: tauri::State<'_, AppState>) -> Result<Vec<Str
 #[tauri::command]
 async fn ollama_status(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     let cfg = load_config(&state);
+    if !cfg.engine.ollama_enabled {
+        return Ok(serde_json::json!({ "enabled": false, "available": false }));
+    }
     let model = cfg.engine.ollama_model.clone();
     let url = cfg.engine.ollama_url.clone();
     let lang = cfg.engine.language.clone();
-    let timeout = cfg.engine.ollama_timeout_seconds;
-    let local_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let client =
             specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
                 url,
                 model: model.clone(),
                 language: lang,
-                timeout_seconds: timeout,
-                local_model_dir: Some(local_dir),
             })
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
@@ -892,64 +651,6 @@ async fn ollama_status(state: tauri::State<'_, AppState>) -> Result<serde_json::
             "available": client.is_available(),
             "model": model,
         }))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Read the last generated profile documents from disk — no AI call.
-#[tauri::command]
-fn profile_documents(
-    state: tauri::State<'_, AppState>,
-) -> Result<specula_engine::ollama::ProfileDocuments, String> {
-    let read = |name: &str| -> Result<String, String> {
-        let path = state.data_dir.join(name);
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        if text.trim().is_empty() {
-            return Err(format!("{name} is empty"));
-        }
-        Ok(text)
-    };
-    Ok(specula_engine::ollama::ProfileDocuments {
-        profile_markdown: read("specula-profile.md")?,
-        keywords_markdown: read("specula-keywords.md")?,
-    })
-}
-
-#[tauri::command]
-async fn generate_profile_documents(
-    state: tauri::State<'_, AppState>,
-) -> Result<specula_engine::ollama::ProfileDocuments, String> {
-    let cfg = load_config(&state);
-    let url = cfg.engine.ollama_url.clone();
-    let model = cfg.engine.ollama_model.clone();
-    let language = cfg.engine.language.clone();
-    let timeout = cfg.engine.ollama_timeout_seconds;
-    let store = state.store.clone();
-    let data_dir = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let answers = store.interest_answers().map_err(|e| e.to_string())?;
-        let preferences = store.watch_preferences().map_err(|e| e.to_string())?;
-        let client =
-            specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
-                url,
-                model,
-                language,
-                timeout_seconds: timeout,
-                local_model_dir: Some(data_dir.clone()),
-            })
-            .map_err(|e| e.to_string())?;
-        let documents = client
-            .generate_profile_documents(&answers, &preferences)
-            .map_err(|e| e.to_string())?;
-        store
-            .write_profile_documents(
-                &data_dir,
-                &documents.profile_markdown,
-                &documents.keywords_markdown,
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(documents)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1053,7 +754,7 @@ fn scheduler_loop(app: tauri::AppHandle, state_ref: AppStateRef) {
         if !due {
             continue;
         }
-        match run_cycle_core_ref(&state_ref, false, Some(&app)) {
+        match run_cycle_core_ref(&state_ref, false) {
             Ok(report) => {
                 tracing::info!(
                     sent = report.sent.len(),
@@ -1081,10 +782,9 @@ pub fn run() {
 
     // En dev, pas de single-instance (sinon vieille WebView sans Vite).
     #[cfg(not(debug_assertions))]
-    let builder =
-        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_main_window(app)
-        }));
+    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
+        |app, _argv, _cwd| show_main_window(app),
+    ));
     #[cfg(debug_assertions)]
     let builder = tauri::Builder::default();
 
@@ -1141,9 +841,6 @@ pub fn run() {
             };
             if let Ok(cat) = catalog::load_seed_sources(SEED_FILES) {
                 let _ = catalog::import_catalog(&store, &cat);
-            }
-            if let Err(error) = store.write_profile_snapshot(&data_dir) {
-                tracing::warn!(error = %error, "could not initialize local profile files");
             }
 
             let enabled = store
@@ -1206,7 +903,7 @@ pub fn run() {
                     };
                     let handle = app.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        match run_cycle_core_ref(&shared, false, Some(&handle)) {
+                        match run_cycle_core_ref(&shared, false) {
                             Ok(report) => {
                                 let _ = handle.emit("cycle-finished", &report);
                             }
@@ -1226,20 +923,7 @@ pub fn run() {
             save_config,
             app_info,
             import_catalog,
-            import_opml_text,
-            export_opml,
-            feed_health,
             list_themes,
-            set_theme_preference,
-            list_interest_answers,
-            save_interest_answers,
-            save_profile,
-            get_watch_preferences,
-            save_watch_preferences,
-            profile_revisions,
-            restore_profile_revision,
-            set_article_feedback,
-            feedback_metrics,
             list_feeds,
             set_feed_enabled,
             list_channels,
@@ -1249,7 +933,6 @@ pub fn run() {
             discord_set_token,
             discord_clear_token,
             discord_status,
-            discord_set_guild,
             discord_list_guilds,
             discord_list_guild_channels,
             discord_list_roles,
@@ -1259,11 +942,17 @@ pub fn run() {
             set_scheduler_enabled,
             ollama_status,
             ollama_list_models,
-            generate_profile_documents,
-            profile_documents,
             export_diagnostics,
             autostart_set,
             autostart_status,
+            list_interest_answers,
+            get_watch_preferences,
+            save_watch_preferences,
+            save_profile,
+            profile_revisions,
+            restore_profile_revision,
+            read_profile_documents,
+            generate_profile_documents,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Specula");

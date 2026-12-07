@@ -4,16 +4,16 @@ import { useT } from "../i18n";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Spinner } from "../components/ui/Spinner";
-import { Toggle } from "../components/ui/Toggle";
 import { THEME_BLURBS, ThemeIcon } from "../components/ThemeIcon";
 
-export default function Themes({ onPersonalize }: { onPersonalize: () => void }) {
+export default function Themes() {
   const { t } = useT();
   const [themes, setThemes] = useState<ThemeRow[]>([]);
   const [feeds, setFeeds] = useState<FeedRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
-  const [pending, setPending] = useState<string | null>(null);
+  const [activeThemes, setActiveThemes] = useState<Set<string>>(new Set());
+  const [prefsBusy, setPrefsBusy] = useState(false);
 
   const refresh = () => {
     Promise.all([api.listThemes(), api.listFeeds()])
@@ -25,6 +25,38 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
   };
 
   useEffect(refresh, []);
+
+  useEffect(() => {
+    api
+      .getWatchPreferences()
+      .then((prefs) => {
+        if (prefs.active_theme_ids?.length) {
+          setActiveThemes(new Set(prefs.active_theme_ids));
+        } else {
+          setActiveThemes(new Set(themes.map((theme) => theme.id)));
+        }
+      })
+      .catch(() => {});
+  }, [themes]);
+
+  const toggleThemeWatch = async (themeId: string) => {
+    setPrefsBusy(true);
+    try {
+      const prefs = await api.getWatchPreferences();
+      const next = new Set(
+        prefs.active_theme_ids?.length
+          ? prefs.active_theme_ids
+          : themes.map((theme) => theme.id),
+      );
+      if (next.has(themeId)) next.delete(themeId);
+      else next.add(themeId);
+      const active_theme_ids = [...next].sort();
+      await api.saveWatchPreferences({ ...prefs, active_theme_ids });
+      setActiveThemes(new Set(active_theme_ids));
+    } finally {
+      setPrefsBusy(false);
+    }
+  };
 
   const importCatalog = async () => {
     setImporting(true);
@@ -44,16 +76,6 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
     [feeds]
   );
 
-  const toggleTheme = async (theme: ThemeRow) => {
-    setPending(theme.id);
-    try {
-      await api.setThemePreference(theme.id, theme.preference === "like" ? "" : "like");
-      refresh();
-    } finally {
-      setPending(null);
-    }
-  };
-
   return (
     <div className="page themes-page">
       <header className="themes-mast">
@@ -68,7 +90,6 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
           ) : null}
         </div>
         <div className="mast-actions">
-          <Button variant="primary" onClick={onPersonalize}>{t.themes.changeInterests}</Button>
           <Button variant="primary" onClick={importCatalog} disabled={importing}>
             {importing ? <Spinner /> : t.themes.importCatalog}
           </Button>
@@ -89,9 +110,9 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
             const count = feedCount(theme.id);
             const blurb = THEME_BLURBS[theme.id];
             const keywords = theme.critical_keywords.slice(0, 4);
-            const checked = theme.preference === "like";
+            const onDiscord = activeThemes.has(theme.id);
             return (
-              <article key={theme.id} className={`theme-tile${checked ? " theme-tile--selected" : ""}`}>
+              <article key={theme.id} className={`theme-tile${onDiscord ? " theme-tile--active" : ""}`}>
                 <div className="theme-tile__head">
                   <ThemeIcon
                     className="theme-tile__glyph"
@@ -105,13 +126,6 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
                       {count} {t.themes.feedsCount}
                     </p>
                   </div>
-                  <Toggle
-                    layout="control"
-                    checked={checked}
-                    disabled={pending === theme.id}
-                    onChange={() => void toggleTheme(theme)}
-                    label={`${t.themes.selectTheme} : ${theme.name}`}
-                  />
                 </div>
                 {blurb ? <p className="theme-tile__blurb">{blurb}</p> : null}
                 {keywords.length > 0 ? (
@@ -121,6 +135,15 @@ export default function Themes({ onPersonalize }: { onPersonalize: () => void })
                     ))}
                   </ul>
                 ) : null}
+                <label className="theme-tile__watch">
+                  <input
+                    type="checkbox"
+                    checked={onDiscord}
+                    disabled={prefsBusy}
+                    onChange={() => void toggleThemeWatch(theme.id)}
+                  />
+                  <span>Salon Discord + veille sur ce thème</span>
+                </label>
               </article>
             );
           })}

@@ -22,6 +22,7 @@
 @import "./motion.css";
 @import "./ambient.css";
 @import "./window.css";
+@import "./onboarding.css";
 
 /* Pont Tailwind ↔ tokens Specula. */
 @theme inline {

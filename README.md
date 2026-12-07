@@ -1,91 +1,75 @@
 # Specula
 
-Application desktop **100 % locale** qui transforme des thèmes en salons Discord alimentés par une veille RSS/Atom/JSON Feed propre et configurable.
+Application **100 % locale** qui lit des flux RSS, choisit les articles utiles pour **toi**, et les envoie dans **tes salons Discord** — sans cloud Specula, sans abonnement.
 
-Specula tourne sur ta machine : les flux sont fetchés localement, la déduplication et le scoring sont déterministes, et le digest IA optionnel passe par **Ollama en local** — aucune API externe, aucun cloud.
+---
 
-## Fonctionnalités
+## Tu veux créer ta veille ? (utilisateur, pas développeur)
 
-- **Veille multi-thèmes** : catalogue embarqué vérifié (IA, cybersécurité, dev, open source) — 79 flux.
-- **Digests Discord soignés** : TL;DR, points clés, « pourquoi c'est important », templates compact/standard/detailed.
-- **IA locale optionnelle** : résumé + traduction via Ollama (`gemma3:1b`, ~800 Mo — modèles ≤ 1200 Mo uniquement). Fallback extractif toujours actif.
-- **Salons intelligents** : un salon = un thème, modes temps réel / digest quotidien / hebdomadaire, pings de rôle sur articles critiques.
-- **Veille qui apprend de tes retours** : 👍/👎 sur les embeds Discord + commentaires en réponse — les themes moins aimés perdent du score et le LLM local affine son filtre de pertinence.
-- **Fiabilité** : dédup URL + similarité de titres, anti-flood au premier cycle, backoff exponentiel par flux, sémantique « au plus une fois ».
-- **Sécurité** : guard SSRF (IP privées refusées, redirections re-filtrées), `allowed_mentions` vide, token bot dans le trousseau OS.
-- **Scheduler + tray** : cycles automatiques, reprise après veille, lancement au démarrage (option).
+**→ Guide pas à pas : [docs/GUIDE_VEILLE.md](docs/GUIDE_VEILLE.md)**
 
-## Stack
+En résumé :
 
-| Couche | Techno |
-|---|---|
-| Shell | Tauri 2 |
-| Moteur | Rust (`specula-engine`, synchrone, testable sans UI) |
-| Frontend | React 18 + TypeScript + Vite + Tailwind v4 |
-| Stockage | SQLite (`rusqlite`, bundled) |
-| HTTP | `reqwest` blocking + rustls, guard SSRF custom |
-| Secrets | `keyring` (Credential Manager / Keychain / Secret Service) |
-| LLM optionnel | Ollama local |
+1. **Sur ton PC** : installer Specula, profil, bot Discord, test.
+2. **Sur GitHub** (gratuit) : copier ton profil + 2 secrets → la veille continue **24/7** même PC éteint.
 
-## Installation
+Tout est détaillé **dans l’ordre**, avec une checklist, dans le guide.
 
-Télécharge l'installateur Windows depuis les
-[releases](https://github.com/zFusions/specula/releases) et suis le guide
-complet **[docs/SETUP.md](docs/SETUP.md)** : installation, création du bot
-Discord, branchement au serveur, et veille 24/7. Une quinzaine de minutes
-la première fois, ensuite tout est automatique.
+---
 
-## Démarrage rapide (développement)
+## C’est quoi Specula ?
+
+- **Veille multi-thèmes** : catalogue embarqué (IA, cybersécurité, dev, open source — dizaines de flux).
+- **Discord** : digests lisibles (résumé, points clés, pourquoi c’est important).
+- **Profil** : questionnaire + mots-clés pour trier ce qui compte pour toi.
+- **IA locale optionnelle** (Ollama, `qwen3:0.6b`) : digests plus soignés ; sinon mode automatique sans IA.
+- **Fiabilité** : déduplication, anti-spam au premier cycle, token bot dans le trousseau Windows.
+
+Specula sur le PC et la veille GitHub utilisent **le même moteur** ; le guide explique **quand** utiliser l’un, l’autre, ou les deux (sans doublons).
+
+---
+
+## Développeurs — démarrage rapide
 
 ```bash
-# Prérequis : Rust (stable), Node 20+, WebView2 (Windows, préinstallé)
-# L'IA locale est embarquée (llama.cpp) : il faut CMake et LLVM/libclang
-# pour compiler une première fois — `winget install Kitware.CMake LLVM.LLVM`
-# puis exporter LIBCLANG_PATH="C:\Program Files\LLVM\bin" dans le shell.
+# Prérequis : Rust (stable), Node 20+, WebView2 (Windows)
 npm install
-
-# Développement (comme Dollyt : fenêtre + modifications UI en direct)
-npm run app              # = tauri dev — Vite :1420 + hot reload dans la fenêtre
-
-# App embarquée (sans localhost, build release — plus lent, pas de HMR)
-npm run preview:app      # exe dans target/release/specula.exe
-npm run open:app         # relance l’exe après build
+npm run app              # tauri dev — UI via Vite :1420
 ```
-
-## Utilisation
-
-1. **Thèmes** : importe le catalogue embarqué (ou réimporte depuis l'écran Thèmes).
-2. **Discord** : colle le token du bot → choisis le serveur → « Créer les salons Specula » (catégorie + un salon par thème, idempotent).
-3. **Cycles** : « Lancer un cycle » pour un test immédiat, ou active le planificateur (intervalle configurable, défaut 60 min).
-4. **IA locale** : rien à installer — le modèle GGUF (`gemma3-1b-it-qat`, ~1 Go) est téléchargé automatiquement au premier usage dans `%APPDATA%\Specula\models\` et tourne dans le process de l'app. Ollama n'est plus nécessaire (fallback seulement).
-
-### Permissions du bot Discord
-
-Le bot a besoin de : `Send Messages`, `Embed Links`, `Manage Channels`, `View Channels`, et `Mention Everyone` **uniquement** si tu utilises les pings de rôle sur articles critiques (sinon le rôle doit être mentionnable).
-
-Voir `docs/SETUP.md` pour l'installation complète de A à Z, et
-`docs/BOT_GUIDE.md` pour le guide bot Discord dans le détail.
-
-## Structure
-
-```
-engine/        # specula-engine : fetcher SSRF, parser, dedup, store, scorer,
-               # renderer, discord client, pipeline, ollama digest
-cli/           # specula-cli : run-cycle, import-catalog, verify-catalog, send-test
-src-tauri/     # shell Tauri : commandes IPC, scheduler, tray, autostart
-src/           # frontend React
-catalog-seed/  # catalogue YAML embarqué (devient specula-catalog au jalon 5)
-docs/          # SETUP.md (install A→Z), ARCHITECTURE.md (vivant), BOT_GUIDE.md, CATALOG.md
-```
-
-## Développement
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm run build
 ```
+
+| Couche | Techno |
+|--------|--------|
+| Shell | Tauri 2 |
+| Moteur | Rust `specula-engine` |
+| UI | React 18 + TypeScript + Vite + Tailwind v4 |
+| Données | SQLite |
+| LLM optionnel | Ollama local |
+
+## Structure du dépôt
+
+```
+engine/        # Moteur Rust (fetch, score, Discord, pipeline)
+cli/           # Ligne de commande (cycles, catalogue — utilisé par GitHub Actions)
+src-tauri/     # Application desktop
+src/           # Interface React
+catalog-seed/  # Flux et thèmes embarqués
+hosted/        # Config pour la veille GitHub Actions
+docs/          # GUIDE_VEILLE.md, BOT_GUIDE.md, ARCHITECTURE.md
+```
+
+## Docs
+
+| Document | Public |
+|----------|--------|
+| [docs/GUIDE_VEILLE.md](docs/GUIDE_VEILLE.md) | **Tout le monde** — créer sa veille |
+| [docs/BOT_GUIDE.md](docs/BOT_GUIDE.md) | Détail permissions Discord |
+| [hosted/README.md](hosted/README.md) | Rappel étape GitHub 24/7 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technique |
 
 ## Licence
 

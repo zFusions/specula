@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   api,
   onCycleFinished,
-  onCycleProgress,
   type CycleReport,
   type DeliveryRow,
 } from "../lib/ipc";
@@ -30,8 +29,6 @@ export default function Overview() {
   const { t } = useT();
   const toast = useToast();
   const [running, setRunning] = useState(false);
-  const [stage, setStage] = useState<string | null>(null);
-  const [elapsed, setElapsed] = useState(0);
   const [report, setReport] = useState<CycleReport | null>(null);
   const [sched, setSched] = useState<{
     enabled: boolean;
@@ -53,11 +50,9 @@ export default function Overview() {
 
   useEffect(() => {
     refreshMeta();
-    const unProgress = onCycleProgress(setStage);
     const un = onCycleFinished((r) => {
       setReport(r);
       setRunning(false);
-      setStage(null);
       refreshMeta();
       const sent = r.sent.length;
       const fail = r.feeds_failed.length;
@@ -70,37 +65,11 @@ export default function Overview() {
     });
     return () => {
       un.then((f) => f());
-      unProgress.then((f) => f());
     };
   }, [toast]);
 
-  // Elapsed clock while a cycle runs — long cycles must not look frozen.
-  useEffect(() => {
-    if (!running) return;
-    const started = Date.now();
-    const id = window.setInterval(() => setElapsed(Date.now() - started), 1000);
-    return () => window.clearInterval(id);
-  }, [running]);
-
-  const stageText = (msg: string) => {
-    if (msg.startsWith("fetch ")) return `${t.overview.stageFetch} ${msg.slice(6)}`;
-    if (msg.startsWith("envoi ")) return `${t.overview.stageSend} ${msg.slice(6)}`;
-    switch (msg) {
-      case "analyse":
-        return t.overview.stageAnalyse;
-      case "digest":
-        return t.overview.stageDigest;
-      case "termine":
-        return t.overview.stageDone;
-      default:
-        return msg;
-    }
-  };
-
   const run = async (dry: boolean) => {
     setRunning(true);
-    setStage(null);
-    setElapsed(0);
     setError(null);
     try {
       const r = await api.runCycle(dry);
@@ -114,7 +83,6 @@ export default function Overview() {
       toast.push(String(e), "danger");
     } finally {
       setRunning(false);
-      setStage(null);
     }
   };
 
@@ -150,14 +118,6 @@ export default function Overview() {
       </header>
 
       {error ? <Card className="note-bad">{error}</Card> : null}
-
-      {running ? (
-        <p className="report-meta cycle-live">
-          <Spinner />{" "}
-          {stage ? stageText(stage) : t.overview.cycleRunning} ·{" "}
-          {Math.floor(elapsed / 60000)}:{String(Math.floor((elapsed % 60000) / 1000)).padStart(2, "0")}
-        </p>
-      ) : null}
 
       <div className="dashboard-body">
         <section className="stat-grid" aria-label={t.overview.report}>
@@ -257,13 +217,9 @@ export default function Overview() {
                     <time className="recent-time">
                       {d.sent_at.slice(11, 16)} · {d.sent_at.slice(0, 10)}
                     </time>
-                    {/^https?:\/\//i.test(d.article_url) ? (
-                      <a href={d.article_url} target="_blank" rel="noreferrer">
-                        {d.article_title}
-                      </a>
-                    ) : (
-                      <span>{d.article_title}</span>
-                    )}
+                    <a href={d.article_url} target="_blank" rel="noreferrer">
+                      {d.article_title}
+                    </a>
                     <Badge tone={d.status === "sent" ? "ok" : "warn"}>{d.status}</Badge>
                   </li>
                 ))}

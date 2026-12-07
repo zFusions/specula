@@ -1,5 +1,5 @@
 use specula_engine::ollama::{OllamaClient, OllamaConfig};
-use specula_engine::store::{InterestAnswer, WatchPreferences};
+use specula_engine::store::{InterestAnswer, ProfileDocuments, Store, WatchPreferences};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -8,6 +8,9 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\zFusions\AppData\Roaming\Specula"));
+
+    let db = dir.join("specula.db");
+    let store = Store::open(&db).expect("open db");
 
     let answers: Vec<InterestAnswer> = [
         (
@@ -27,77 +30,42 @@ fn main() {
                 "tool use",
             ],
         ),
-        (
-            "ai-performance",
-            "ai",
-            2,
-            vec!["model benchmark", "inference speed", "latency"],
-        ),
-        (
-            "cyber-incidents",
-            "cybersecurity",
-            2,
-            vec!["ransomware", "cyberattack", "data breach"],
-        ),
-        (
-            "language-ecosystem",
-            "development",
-            2,
-            vec!["programming language", "language release", "runtime update"],
-        ),
-        (
-            "frameworks-libraries",
-            "development",
-            2,
-            vec!["framework release", "library release", "framework update"],
-        ),
-        (
-            "open-source-projects",
-            "development",
-            2,
-            vec!["open source project", "major open source release"],
-        ),
-        (
-            "industry-products",
-            "development",
-            0,
-            vec!["technology product launch", "tech industry"],
-        ),
-        (
-            "privacy",
-            "cybersecurity",
-            1,
-            vec!["privacy", "surveillance", "data leak"],
-        ),
     ]
-    .iter()
+    .into_iter()
     .map(|(qid, theme, rating, kws)| InterestAnswer {
-        question_id: qid.to_string(),
-        theme_id: theme.to_string(),
-        keywords: kws.iter().map(|s| s.to_string()).collect(),
-        rating: *rating,
+        question_id: qid.into(),
+        theme_id: theme.into(),
+        keywords: kws.into_iter().map(str::to_string).collect(),
+        rating,
     })
     .collect();
 
     let prefs = WatchPreferences {
         focus_types: vec!["incidents".into(), "releases".into()],
-        keywords: vec!["agent IA autonome".into(), "CVE-2024".into(), "zero-day".into()],
-        excluded_keywords: vec!["crypto".into(), "NFT".into(), "jeu vidéo".into(), "marketing".into()],
+        keywords: vec!["kubernetes".into(), "zero-day".into()],
+        excluded_keywords: vec!["crypto".into(), "NFT".into()],
         volume: "balanced".into(),
-        notes: "Je suis passionné par les agents IA autonomes et les failles critiques. Pas fan de crypto ou gaming.".into(),
+        notes: "Agents IA et failles critiques.".into(),
+        active_theme_ids: vec!["cybersecurity".into(), "ai".into()],
     };
 
+    let fallback = store
+        .fallback_profile_documents()
+        .unwrap_or(ProfileDocuments {
+            profile_markdown: "# Profil\n".into(),
+            keywords_markdown: "# Mots-clés\n".into(),
+        });
+
+    let model = std::env::var("SPECULA_OLLAMA_MODEL").unwrap_or_else(|_| "qwen3:0.6b".into());
     let client = OllamaClient::new(OllamaConfig {
         url: "http://localhost:11434".into(),
-        model: "unused".into(),
+        model,
         language: "fr".into(),
-        timeout_seconds: 120,
-        local_model_dir: Some(dir),
     })
     .unwrap();
 
     let t = Instant::now();
-    match client.generate_profile_documents(&answers, &prefs) {
+    match client.generate_profile_documents(&answers, &prefs, fallback) {
         Ok(docs) => {
             println!(
                 "=== PROFILE ({} s) ===\n{}",

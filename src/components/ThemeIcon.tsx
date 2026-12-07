@@ -77,6 +77,28 @@ function IconAi(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+function IconOpenSource(props: SVGProps<SVGSVGElement>) {
+  return (
+    <SvgBase {...props}>
+      <path
+        d="M7.5 8.5c0-2.2 2-4 4.5-4s4.5 1.8 4.5 4-2 4-4.5 4"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M7.5 15.5c0 2.2 2 4 4.5 4s4.5-1.8 4.5-4"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <circle cx="7.5" cy="8.5" r="1.35" fill="currentColor" />
+      <circle cx="16.5" cy="15.5" r="1.35" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.35" fill="currentColor" />
+    </SvgBase>
+  );
+}
+
 function IconLayers(props: SVGProps<SVGSVGElement>) {
   return (
     <SvgBase {...props}>
@@ -101,7 +123,7 @@ const BY_ID: Record<string, (p: SVGProps<SVGSVGElement>) => ReactElement> = {
   cybersecurity: IconShield,
   development: IconCode,
   ai: IconAi,
-  open_source: IconLayers,
+  open_source: IconOpenSource,
 };
 
 export function ThemeIcon({ themeId, ...props }: Props) {
@@ -113,5 +135,5 @@ export const THEME_BLURBS: Record<string, string> = {
   ai: "Modèles, agents, recherche et industrie de l'IA",
   cybersecurity: "Failles, incidents et recherche en sécurité",
   development: "Langages, frameworks, outils et bonnes pratiques",
-  open_source: "Systèmes, plateformes, matériel et projets libres",
+  open_source: "Logiciels libres, communautés et licences",
 };

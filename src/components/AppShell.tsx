@@ -10,6 +10,7 @@ const NAV_KEYS: Screen[] = [
   "feeds",
   "discord",
   "history",
+  "profile",
   "settings",
 ];
 

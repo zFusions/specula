@@ -3,6 +3,18 @@ import { ArrowLeft, ArrowRight, Check, Cpu, Heart, Radio, Rss, Shield, X } from 
 import { useT } from "../i18n";
 import { api, type InterestAnswer, type WatchPreferences } from "../lib/ipc";
 import { INTEREST_QUESTIONS } from "../lib/interestQuestions";
+
+function deriveActiveThemeIds(ratings: Record<string, number>): string[] {
+  const best = new Map<string, number>();
+  for (const item of INTEREST_QUESTIONS) {
+    const rating = ratings[item.question_id] ?? 0;
+    best.set(item.theme_id, Math.max(best.get(item.theme_id) ?? 0, rating));
+  }
+  return [...best.entries()]
+    .filter(([, rating]) => rating >= 2)
+    .map(([themeId]) => themeId)
+    .sort();
+}
 import { AmbientBackdrop } from "../components/AmbientBackdrop";
 import { BrandLogo } from "../components/BrandLogo";
 import { Button } from "../components/ui/Button";
@@ -16,6 +28,7 @@ const DEFAULT_PREFERENCES: WatchPreferences = {
   keywords: [],
   excluded_keywords: [],
   volume: "balanced",
+  notes: "",
 };
 
 function parseTerms(value: string) {
@@ -98,6 +111,10 @@ export default function Onboarding({ onComplete, onCancel, editing = false }: Pr
         excluded_keywords: parseTerms(finalExcluded),
         volume: finalPreferences.volume,
         notes: finalNotes.trim(),
+        active_theme_ids:
+          finalPreferences.active_theme_ids?.length
+            ? finalPreferences.active_theme_ids
+            : deriveActiveThemeIds(finalRatings),
       });
       // Profile is saved at this point — document generation is best-effort
       // and can be retried from the Profile screen if the model is slow.
@@ -129,6 +146,7 @@ export default function Onboarding({ onComplete, onCancel, editing = false }: Pr
       keywords: [],
       excluded_keywords: [],
       volume: "balanced",
+      notes: "",
     };
     const testKeywords = "agent IA autonome, tool use, CVE-2024, zero-day, faille critique, kubernetes, open source security, benchmark LLM";
     const testExcluded = "crypto, NFT, jeu vidéo, marketing, recap";
