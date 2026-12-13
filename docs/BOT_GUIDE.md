@@ -15,6 +15,7 @@ Onglet **OAuth2 → URL Generator** :
   - `View Channels`
   - `Send Messages`
   - `Embed Links`
+  - `Read Message History` (lecture des réactions 👍/👎 laissées sous les articles)
   - `Manage Channels` (création idempotente de la catégorie + des salons)
   - `Manage Roles` **non requis** pour les pings
   - `Mention Everyone` — **uniquement** si tu veux les pings de rôle sur articles critiques ; sinon rends le rôle mentionnable dans les paramètres du rôle.
