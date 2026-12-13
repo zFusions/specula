@@ -1,76 +1,204 @@
-# Specula
+<p align="center">
+  <img src="public/assets/brand/logo-blue.png" alt="Specula" width="96">
+</p>
 
-Application **100 % locale** qui lit des flux RSS, choisit les articles utiles pour **toi**, et les envoie dans **tes salons Discord** — sans cloud Specula, sans abonnement.
+<h1 align="center">Specula</h1>
 
----
+<p align="center">
+  Ta veille tech dans Discord : cybersécurité, IA, dev.<br>
+  Specula lit des dizaines de sources, garde ce qui compte et t'envoie un résumé clair dans le bon salon.
+</p>
 
-## Tu veux créer ta veille ? (utilisateur, pas développeur)
-
-**→ Guide pas à pas : [docs/GUIDE_VEILLE.md](docs/GUIDE_VEILLE.md)**
-
-En résumé :
-
-1. **Sur ton PC** : installer Specula, profil, bot Discord, test.
-2. **Sur GitHub** (gratuit) : copier ton profil + 2 secrets → la veille continue **24/7** même PC éteint.
-
-Tout est détaillé **dans l’ordre**, avec une checklist, dans le guide.
-
----
-
-## C’est quoi Specula ?
-
-- **Veille multi-thèmes** : catalogue embarqué (IA, cybersécurité, dev, open source — dizaines de flux).
-- **Discord** : digests lisibles (résumé, points clés, pourquoi c’est important).
-- **Profil** : questionnaire + mots-clés pour trier ce qui compte pour toi.
-- **IA locale optionnelle** (Ollama, `qwen3:0.6b`) : digests plus soignés ; sinon mode automatique sans IA.
-- **Fiabilité** : déduplication, anti-spam au premier cycle, token bot dans le trousseau Windows.
-
-Specula sur le PC et la veille GitHub utilisent **le même moteur** ; le guide explique **quand** utiliser l’un, l’autre, ou les deux (sans doublons).
+<p align="center">
+  <a href="https://github.com/zFusions/specula/releases/latest">Télécharger</a> ·
+  <a href="#installation-en-ligne-avec-github-recommandé">Installer en 10 minutes</a> ·
+  <a href="#questions-fréquentes">FAQ</a>
+</p>
 
 ---
 
-## Développeurs — démarrage rapide
+## Ce que ça fait
+
+Chaque heure, Specula :
+
+1. lit une soixantaine de sources choisies à la main (BleepingComputer, CERT-FR, The Hacker News, OpenAI, Google DeepMind, The Verge, Hacker News…) ;
+2. jette ce qui ne te concerne pas : hors sujet, sponsorisé, trop vieux ;
+3. regroupe les articles qui parlent du même sujet et n'en garde qu'un, le plus fiable. Une annonce reprise par cinq médias arrive une seule fois, avec la mention « Aussi couvert par » ;
+4. écrit un résumé court en français ;
+5. poste le tout dans ton serveur Discord, un salon par thème.
+
+Le lundi, le salon **tops-de-la-semaine** reçoit les articles les plus importants de la semaine, uniquement sur les thèmes que tu suis.
+
+Pas de compte à créer, pas d'abonnement, pas de serveur à louer. Tes réglages restent chez toi (sur ton PC ou dans ton dépôt GitHub).
+
+## Deux façons de l'utiliser
+
+| | En ligne avec GitHub | Application Windows |
+|---|---|---|
+| Installation | Rien à installer | Un installateur `.exe` |
+| Tourne quand ton PC est éteint | Oui, 24 h/24 | Non |
+| Réglages | Un petit fichier texte | Écrans avec questionnaire |
+| Prix | Gratuit | Gratuit |
+
+**Tu ne sais pas quoi choisir ? Prends GitHub.** L'application est pratique pour régler ton profil et voir un aperçu des messages, mais elle n'est pas obligatoire.
+
+---
+
+## Installation en ligne avec GitHub (recommandé)
+
+Compte 10 minutes. Il te faut un compte Discord avec un serveur où tu es administrateur, et un compte GitHub gratuit.
+
+### 1. Crée le bot Discord
+
+1. Va sur [discord.com/developers/applications](https://discord.com/developers/applications) et clique **New Application**. Nomme-la `Specula`.
+2. Menu **Bot**, puis **Reset Token**. Copie le token et garde-le de côté : c'est un mot de passe, ne le partage jamais.
+3. Menu **OAuth2**, puis **URL Generator** :
+   - coche `bot` ;
+   - dans les permissions, coche **View Channels**, **Send Messages**, **Embed Links**, **Read Message History** et **Manage Channels** ;
+   - ouvre l'URL générée en bas de page et choisis ton serveur.
+4. Récupère l'identifiant de ton serveur : dans Discord, **Paramètres utilisateur > Avancés > Mode développeur**, puis clic droit sur le nom du serveur > **Copier l'identifiant du serveur**.
+
+### 2. Copie Specula sur ton compte GitHub
+
+Sur la page du projet, clique **Fork** (en haut à droite), puis **Create fork**.
+
+### 3. Donne les accès Discord à GitHub
+
+Dans ton fork : **Settings > Secrets and variables > Actions > New repository secret**. Crée ces deux secrets :
+
+| Nom | Valeur |
+|---|---|
+| `SPECULA_BOT_TOKEN` | le token du bot (étape 1.2) |
+| `SPECULA_GUILD_ID` | l'identifiant du serveur (étape 1.4) |
+
+GitHub chiffre les secrets. Personne ne peut les relire, même pas toi.
+
+### 4. Choisis tes sujets
+
+Ouvre `hosted/watch_preferences.json` dans ton fork, clique sur le crayon pour le modifier, puis **Commit changes**. Le détail de chaque champ est dans [Régler sa veille](#régler-sa-veille).
+
+### 5. Allume la veille
+
+1. Onglet **Actions** de ton fork. GitHub coupe les tâches automatiques sur un fork : clique **I understand my workflows, go ahead and enable them**.
+2. Choisis **specula-watch** dans la liste, puis **Run workflow**.
+
+Le premier passage prend environ 10 minutes (GitHub compile Specula et télécharge le petit modèle d'IA). Il crée la catégorie **Specula** et les salons dans ton serveur, mais **n'envoie aucun article** : il note tout ce qui existe déjà pour ne pas te noyer sous des centaines de messages. Les articles arrivent à partir du passage suivant, une heure plus tard. Ensuite, tout est automatique.
+
+> **Un seul salon te suffit ?** Saute l'étape 1. Dans ton salon Discord : **Modifier le salon > Intégrations > Webhooks > Nouveau webhook**, copie l'URL, et crée un seul secret `SPECULA_WEBHOOK_URL` avec cette URL. Tous les articles arriveront dans ce salon.
+
+---
+
+## Installation avec l'application Windows
+
+1. Télécharge `Specula_x.y.z_x64-setup.exe` depuis la [dernière version](https://github.com/zFusions/specula/releases/latest) et installe-le.
+2. Au premier lancement, réponds au questionnaire : c'est lui qui règle le tri.
+3. Onglet **Discord** : colle le token du bot (voir l'étape 1 plus haut), choisis ton serveur, puis clique **Créer les salons Specula**. Le token est rangé dans le gestionnaire d'identifiants de Windows, jamais dans un fichier.
+4. Onglet **Vue d'ensemble** : **Lancer un cycle**. Le premier cycle n'envoie rien (même raison que plus haut), le deuxième commence à poster.
+
+Pour passer ensuite en 24 h/24 : onglet **Profil > Exporter pour GitHub**, colle le fichier obtenu dans `hosted/watch_preferences.json` de ton fork, puis suis l'installation GitHub. Pense alors à couper le planificateur dans **Réglages** : si le PC et GitHub tournent tous les deux, chacun a sa propre mémoire et tu recevras certains articles deux fois.
+
+---
+
+## Régler sa veille
+
+Tout se passe dans `hosted/watch_preferences.json` :
+
+```json
+{
+  "active_theme_ids": ["cybersecurity", "ai"],
+  "focus_types": ["incidents", "releases", "research"],
+  "keywords": ["ransomware", "zero-day", "nouveau modèle", "OpenAI"],
+  "excluded_keywords": ["sponsored", "webinar"],
+  "volume": "balanced",
+  "notes": "Ce qui m'intéresse, en une phrase."
+}
+```
+
+| Champ | À quoi ça sert | Valeurs possibles |
+|---|---|---|
+| `active_theme_ids` | Les thèmes que tu suis. Un salon par thème. | `cybersecurity`, `ai`, `development`, `open_source` |
+| `focus_types` | Le genre d'articles à faire remonter. | `incidents`, `releases`, `research`, `guides`, `industry` |
+| `keywords` | Mots ou expressions qui font monter un article. Mets des termes courts. | 20 au maximum |
+| `excluded_keywords` | Mots qui font baisser un article. | 20 au maximum |
+| `volume` | La quantité de messages. | `essential` (peu, que l'important), `balanced`, `complete` (plus large) |
+| `notes` | Une phrase libre qui aide l'IA à juger ce qui t'intéresse. | texte |
+
+Un mot-clé est cherché tel quel : `ransomware` fonctionne, une phrase entière comme `les grosses annonces IA` ne trouvera presque jamais rien.
+
+**Réagir aux messages aide aussi.** Mets 👍 ou 👎 sous un article (et réponds au message pour dire pourquoi). À chaque passage, Specula relit ces réactions et ajuste le tri.
+
+## Comment Specula choisit les articles
+
+Chaque article reçoit une note de pertinence, calculée à partir de trois choses : la fiabilité de la source, la fraîcheur et les mots-clés du thème. Pour passer, il doit :
+
+- parler vraiment du thème : un mot-clé dans le titre, ou au moins deux dans le résumé. Un billet sur une base de données qui cite GPT une fois ne passe pas ;
+- dépasser la note minimale du salon ;
+- avoir moins de 48 heures ;
+- ne pas être un sujet déjà envoyé dans les 7 derniers jours, même sous un autre titre ou par un autre média.
+
+Les alertes graves (CVE, zero-day, faille exploitée) dans le titre passent toujours et sont marquées 🔴.
+
+Ensuite, le petit modèle d'IA embarqué relit l'article, écrit le résumé en français et écarte ce qu'il juge hors sujet. S'il ne répond pas, Specula envoie un résumé simple tiré de la source plutôt que rien.
+
+La liste des sources est dans [`catalog-seed/`](catalog-seed). Tu peux en ajouter dans ton fork en copiant le format d'un bloc existant.
+
+---
+
+## Questions fréquentes
+
+**Je n'ai rien reçu après le premier passage.**
+C'est voulu : le premier passage note les articles existants sans les envoyer. Attends le suivant.
+
+**Le workflow est rouge dans l'onglet Actions.**
+Ouvre-le et lis la dernière étape en erreur. Le plus souvent, un secret est mal nommé (les noms doivent être exactement `SPECULA_BOT_TOKEN` et `SPECULA_GUILD_ID`) ou le token a été régénéré entre-temps.
+
+**Discord répond 403 (Missing Permissions).**
+Le bot n'a pas toutes les permissions. Réinvite-le avec l'URL de l'étape 1.3.
+
+**Je reçois trop de messages, ou pas assez.**
+Change `volume`, et ajoute des mots dans `excluded_keywords` pour ce qui t'agace.
+
+**J'ai supprimé un salon et il revient.**
+Specula recrée les salons des thèmes que tu suis. Pour ne plus voir un thème, retire-le de `active_theme_ids`, puis supprime le salon. Le salon `tops-du-jour` des anciennes versions n'est plus utilisé : tu peux le supprimer.
+
+**Ça coûte quelque chose ?**
+Non. Sur un dépôt public, GitHub Actions est gratuit et illimité. Sur un dépôt privé, un passage prend 2 à 3 minutes : une veille toutes les heures dépasse le quota gratuit de 2 000 minutes par mois. Dans ce cas, espace les passages en changeant la ligne `cron` de `.github/workflows/veille.yml` (par exemple `17 */2 * * *` pour toutes les deux heures).
+
+**Où sont mes données ?**
+En ligne, la mémoire de Specula (articles vus, messages envoyés) est gardée dans le cache de GitHub Actions de ton dépôt, pas dans le code. Si ce cache disparaît (7 jours sans passage), Specula repart de zéro et refait un passage silencieux. Avec l'application, tout reste dans `%APPDATA%\Specula`.
+
+---
+
+## Pour les développeurs
+
+Prérequis : Rust stable, Node 20+, WebView2 (Windows).
 
 ```bash
-# Prérequis : Rust (stable), Node 20+, WebView2 (Windows)
 npm install
-npm run app              # tauri dev — UI via Vite :1420
+npm run app                # application de bureau (Tauri + Vite)
+cargo test --workspace     # tests du moteur
 ```
+
+Lancer un cycle à blanc, sans rien envoyer :
 
 ```bash
-cargo test --workspace
-npm run build
+cargo run -p specula-cli -- run-cycle --config hosted/config.toml --db /tmp/specula.db \
+  --catalog-dir catalog-seed --prefs hosted/watch_preferences.json --dry-run
 ```
 
-| Couche | Techno |
-|--------|--------|
-| Shell | Tauri 2 |
-| Moteur | Rust `specula-engine` |
-| UI | React 18 + TypeScript + Vite + Tailwind v4 |
-| Données | SQLite |
-| LLM optionnel | Ollama local |
+| Dossier | Contenu |
+|---|---|
+| `engine/` | Le moteur en Rust : lecture des flux, tri, regroupement, résumé, envoi Discord |
+| `cli/` | La ligne de commande utilisée par GitHub Actions |
+| `src-tauri/`, `src/` | L'application de bureau (Tauri 2, React, TypeScript) |
+| `catalog-seed/` | Les sources et les thèmes |
+| `hosted/` | Les réglages de la veille en ligne |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [catalogue](docs/CATALOG.md), [bot Discord en détail](docs/BOT_GUIDE.md) |
 
-## Structure du dépôt
-
-```
-engine/        # Moteur Rust (fetch, score, Discord, pipeline)
-cli/           # Ligne de commande (cycles, catalogue — utilisé par GitHub Actions)
-src-tauri/     # Application desktop
-src/           # Interface React
-catalog-seed/  # Flux et thèmes embarqués
-hosted/        # Config pour la veille GitHub Actions
-docs/          # GUIDE_VEILLE.md, BOT_GUIDE.md, ARCHITECTURE.md
-```
-
-## Docs
-
-| Document | Public |
-|----------|--------|
-| [docs/GUIDE_VEILLE.md](docs/GUIDE_VEILLE.md) | **Tout le monde** — créer sa veille |
-| [docs/BOT_GUIDE.md](docs/BOT_GUIDE.md) | Détail permissions Discord |
-| [hosted/README.md](hosted/README.md) | Rappel étape GitHub 24/7 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technique |
+Sécurité : le contenu des flux n'est jamais interprété (HTML retiré, aucune mention possible), les requêtes vers les adresses privées sont bloquées, et le modèle d'IA téléchargé est vérifié par empreinte SHA-256 avant d'être chargé. Pour signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT — voir [LICENSE](LICENSE).
+MIT, voir [LICENSE](LICENSE).
+
+<sub>Developped by AzurHOSTS.com and powered by AzurWare.fr.</sub>

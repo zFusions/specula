@@ -46,6 +46,7 @@ fn test_payload() -> specula_engine::renderer::DiscordPayload {
         importance: Importance::Normal,
         reasons: vec![],
         keyword_hits: 0,
+        title_keyword_hits: 0,
         themed: false,
     };
     build_payload(

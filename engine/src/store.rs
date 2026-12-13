@@ -460,6 +460,23 @@ impl Store {
         Ok(())
     }
 
+    /// Disables catalog feeds whose id is not in `keep` (feeds dropped from
+    /// the catalog). User-imported feeds (`import-` ids) are never touched.
+    pub fn disable_catalog_feeds_except(&self, keep: &[&str]) -> EngineResult<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT id FROM feeds WHERE enabled = 1 AND id NOT LIKE 'import-%'")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        let mut n = 0;
+        for id in ids.iter().filter(|id| !keep.contains(&id.as_str())) {
+            n += conn.execute("UPDATE feeds SET enabled = 0 WHERE id = ?1", params![id])?;
+        }
+        Ok(n)
+    }
+
     /// Adds a user-imported feed only when its canonical feed URL is new.
     /// Unlike catalog updates this intentionally never overwrites existing data.
     pub fn insert_imported_feed(&self, feed: &crate::catalog::FeedDef) -> EngineResult<bool> {
@@ -684,17 +701,25 @@ impl Store {
     }
 
     /// Recent normalized titles for similarity checks (dedup window).
-    pub fn recent_title_norms(
+    /// `(title, feed_id)` of articles actually sent since `since_rfc3339`
+    /// (digests excluded): a later article on the same story from another
+    /// feed is skipped against these.
+    pub fn recent_sent_titles(
         &self,
         since_rfc3339: &str,
         limit: usize,
-    ) -> EngineResult<Vec<String>> {
+    ) -> EngineResult<Vec<(String, String)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT title_norm FROM seen_articles
-             WHERE first_seen_at >= ?1 ORDER BY first_seen_at DESC LIMIT ?2",
+            "SELECT d.article_title, COALESCE(s.feed_id, '')
+             FROM deliveries d LEFT JOIN seen_articles s ON s.url_hash = d.url_hash
+             WHERE d.status = 'sent' AND COALESCE(d.importance, '') != 'digest'
+               AND d.sent_at >= ?1
+             ORDER BY d.sent_at DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![since_rfc3339, limit as i64], |r| r.get(0))?;
+        let rows = stmt.query_map(params![since_rfc3339, limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -1263,11 +1288,7 @@ impl Store {
         if !derived.is_empty() {
             return Ok(derived);
         }
-        Ok(self
-            .themes()?
-            .into_iter()
-            .map(|theme| theme.id)
-            .collect())
+        Ok(self.themes()?.into_iter().map(|theme| theme.id).collect())
     }
 
     pub fn profile_revisions(&self) -> EngineResult<Vec<ProfileRevision>> {
@@ -1361,10 +1382,7 @@ impl Store {
         let profile_path = data_dir.join("specula-profile.md");
         let keywords_path = data_dir.join("specula-keywords.md");
         let profile_markdown = std::fs::read_to_string(&profile_path).map_err(|e| {
-            crate::error::EngineError::Other(format!(
-                "cannot read {}: {e}",
-                profile_path.display()
-            ))
+            crate::error::EngineError::Other(format!("cannot read {}: {e}", profile_path.display()))
         })?;
         let keywords_markdown = std::fs::read_to_string(&keywords_path).map_err(|e| {
             crate::error::EngineError::Other(format!(

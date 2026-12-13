@@ -1,12 +1,19 @@
 {
   "active_theme_ids": ["cybersecurity", "ai"],
-  "focus_types": ["incidents", "research"],
+  "focus_types": ["incidents", "releases", "research"],
   "keywords": [
-    "Cyberattaque",
-    "IA nouveau modèle grosse information annonce des grosses ent",
-    "nouveauté dans l'IA les CVE etc.."
+    "cyberattaque",
+    "ransomware",
+    "data breach",
+    "zero-day",
+    "actively exploited",
+    "new model",
+    "nouveau modèle",
+    "OpenAI",
+    "Anthropic",
+    "Gemini"
   ],
-  "excluded_keywords": ["contenu sponsorisé vente de produit"],
+  "excluded_keywords": ["sponsored", "webinar", "giveaway", "black friday"],
   "volume": "balanced",
-  "notes": "informatique, cyber, codage"
+  "notes": "Cybersécurité et IA : attaques, failles exploitées, gros lancements de modèles."
 }

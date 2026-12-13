@@ -35,7 +35,7 @@ L'engine est un crate indépendant : testable sans webview, réutilisable par le
 | Secrets | `keyring` (jalon 2) | Trousseau OS. **Jamais de fichier, même chiffré** (voir §4.5) |
 | Dates | `time` crate, **ISO 8601 UTC (`...Z`) partout en base** | `datetime('now')` produit `YYYY-MM-DD HH:MM:SS` sans fuseau — interdit. Toute écriture de date passe par un helper `now_rfc3339()`. |
 | Logs | `tracing` + `tracing-appender` (rotation) | Voir §4.2 |
-| Similarité titres | **SimHash ≥ 0,72 OU Jaccard tokens ≥ 0,5** (règle combinée) | Mesuré sur fixtures réelles — voir §6 |
+| Similarité titres | `dedup::same_story` : 3 mots communs minimum, Jaccard ≥ 0,5 ou (Jaccard ≥ 0,34 et SimHash ≥ 0,72), plus identifiants partagés (« GPT-6.3 », CVE) | Mesuré sur fixtures et sur 4 800 titres réels — voir §6 |
 | Digest IA | **LLM embarqué** `gemma3-1b-it-qat` GGUF (~1 Go) via llama.cpp dans le process — Ollama en fallback uniquement | Résumé + traduction **sur la machine de l'utilisateur** — préserve « 100 % local ». Aucune API externe. Fallback extractif toujours actif — voir §4.9 |
 | Catalogue | YAML + **minisign** | Voir §4.4 |
 | Frontend (jalon 2) | React + TS + Vite + **Tailwind v4, config en CSS** (`@theme`) | Cohérent avec le défaut v4 ; pas de `tailwind.config.ts` |
@@ -275,6 +275,15 @@ Résultats mesurés :
 - Filtre de stopwords anglais ajouté aux tokens : améliore Jaccard mais ne sépare pas les paraphrases.
 
 **Règle retenue : `simhash_similarity ≥ 0,72` OU `token_jaccard ≥ 0,5`** → 0 faux positif, 13/17 doublons détectés sur les fixtures. Les 4 manqués sont des paraphrases extrêmes : un doublé affiché deux fois est préférable à la suppression d'une vraie news. Tout changement de seuil doit être re-mesuré sur les fixtures.
+
+**Révision (décembre 2026).** Mesurée sur 4 816 titres réels (catalogue complet), la règle ci-dessus fusionnait des milliers de sujets sans rapport : deux titres aléatoires passent SimHash ≥ 0,72 environ une fois sur 10 000 paires, et un cycle en compare des centaines de milliers. Règle actuelle (`dedup::same_story`) :
+
+- jamais entre deux articles d'un même flux (titres récurrents type « CISA Adds One Known Exploited Vulnerability to Catalog ») ;
+- jamais si les deux titres portent des numéros incompatibles (« Node.js 26.15.0 » / « Node.js 24.1.0 », deux dates) ;
+- 3 mots porteurs communs minimum, puis Jaccard ≥ 0,5, ou Jaccard ≥ 0,34 avec SimHash ≥ 0,72 ;
+- ou un identifiant précis commun (lettres + chiffres : « GPT-6.3 », « CVE-2026-1234 ») avec au moins deux autres mots communs.
+
+Résultat : 0 faux positif sur les fixtures, 6/15 paraphrases libres détectées, et sur les titres réels les regroupements restants sont de vrais doublons. La précision passe avant le rappel : un avis de sécurité fusionné à tort est une alerte perdue. Les sujets déjà envoyés dans la fenêtre `dedup_window_hours` ne sont pas renvoyés, même par un autre média.
 
 **Limite acceptée et documentée : les titres de langues différentes ne sont pas regroupés** (SimHash et tokens sont sensibles à la langue).
 

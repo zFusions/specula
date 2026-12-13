@@ -190,5 +190,9 @@ pub fn import_catalog(store: &Store, catalog: &SeedCatalog) -> EngineResult<usiz
     for f in &catalog.feeds {
         store.upsert_feed(f)?;
     }
+    // A feed removed from the catalog (dead, duplicate, too noisy) must stop
+    // being fetched in existing databases too. User imports are untouched.
+    let ids: Vec<&str> = catalog.feeds.iter().map(|f| f.id.as_str()).collect();
+    store.disable_catalog_feeds_except(&ids)?;
     Ok(catalog.feeds.len())
 }

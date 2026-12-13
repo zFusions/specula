@@ -1,25 +1,27 @@
 name: specula-watch
 
-# Hosted watch: fetch feeds, score, dedup, post the digest to Discord.
-# Runs on GitHub's infrastructure — free, no server to maintain.
+# Veille hébergée : récupère les flux, trie, dédoublonne et poste sur Discord.
+# Tourne sur les machines de GitHub, gratuitement. Mise en place : README.md.
 #
-# Setup (see hosted/README.md):
-#   1. Fork this repo.
-#   2. Edit hosted/watch_preferences.json with your profile.
-#   3. Pick a delivery mode:
-#      a) Simple webhook: secret SPECULA_WEBHOOK_URL (one Discord channel).
-#      b) Full server: secrets SPECULA_BOT_TOKEN + SPECULA_GUILD_ID — the
-#         bot creates a "Specula" category with one channel per theme plus
-#         a weekly top-stories channel, then posts directly (no webhook).
-#   4. Enable Actions — the schedule below runs every 6 hours.
+# Secrets (Settings > Secrets and variables > Actions) :
+#   - Mode bot (un salon par thème + top de la semaine) :
+#       SPECULA_BOT_TOKEN et SPECULA_GUILD_ID
+#   - Mode webhook (un seul salon) : SPECULA_WEBHOOK_URL
 
 on:
   schedule:
-    - cron: "17 * * * *"  # Every hour at :17 — allows precise digest timing
+    - cron: "17 * * * *" # toutes les heures à :17
   workflow_dispatch: {}
 
+# Lecture seule : l'état (base SQLite anti-doublons) vit dans le cache
+# Actions, plus dans l'historique git.
 permissions:
-  contents: write # needed to persist specula.db between runs
+  contents: read
+
+# Deux cycles en parallèle pourraient envoyer le même article deux fois.
+concurrency:
+  group: specula-watch
+  cancel-in-progress: false
 
 jobs:
   watch:
@@ -33,7 +35,7 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      # Cache the embedded GGUF model (~1 GB, downloaded on first run).
+      # Modèle IA local (~1 Go), téléchargé une seule fois puis gardé en cache.
       - name: Cache local model
         uses: actions/cache@v4
         with:
@@ -41,11 +43,17 @@ jobs:
           key: specula-model-${{ hashFiles('engine/src/local_llm.rs') }}
           restore-keys: specula-model-
 
+      # Dernier état connu. Sans cache (premier lancement ou cache expiré),
+      # le premier cycle marque les articles comme vus sans rien envoyer.
+      - name: Restore watch state
+        uses: actions/cache/restore@v4
+        with:
+          path: hosted/state
+          key: specula-state-${{ github.run_id }}
+          restore-keys: specula-state-
+
       - name: Build CLI
         run: cargo build --release -p specula-cli
-
-      - name: Import catalog feeds
-        run: ./target/release/specula-cli import-catalog --dir catalog-seed --db hosted/specula.db
 
       - name: Run one watch cycle
         env:
@@ -54,24 +62,25 @@ jobs:
           SPECULA_BOT_TOKEN: ${{ secrets.SPECULA_BOT_TOKEN }}
           SPECULA_GUILD_ID: ${{ secrets.SPECULA_GUILD_ID }}
         run: |
+          mkdir -p hosted/state
+          args=(run-cycle
+            --config hosted/config.toml
+            --db hosted/state/specula.db
+            --catalog-dir catalog-seed
+            --prefs hosted/watch_preferences.json)
           if [ -n "$SPECULA_BOT_TOKEN" ] && [ -n "$SPECULA_GUILD_ID" ]; then
-            ./target/release/specula-cli run-cycle \
-              --config hosted/config.toml \
-              --db hosted/specula.db \
-              --catalog-dir catalog-seed \
-              --prefs hosted/watch_preferences.json \
-              --provision
-          else
-            ./target/release/specula-cli run-cycle \
-              --config hosted/config.toml \
-              --db hosted/specula.db \
-              --catalog-dir catalog-seed \
-              --prefs hosted/watch_preferences.json
+            args+=(--provision)
+          elif [ -z "$SPECULA_WEBHOOK_URL" ]; then
+            echo "::error::Aucun secret Discord. Ajoute SPECULA_BOT_TOKEN + SPECULA_GUILD_ID, ou SPECULA_WEBHOOK_URL."
+            exit 1
           fi
+          ./target/release/specula-cli "${args[@]}"
 
-      - name: Persist state (dedup DB)
-        run: |
-          git config user.name "specula-bot"
-          git config user.email "specula-bot@users.noreply.github.com"
-          git add -f hosted/specula.db* 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "watch state" && git pull --rebase && git push)
+      # Sauvegardé même si le cycle a échoué en route : les envois déjà faits
+      # sont notés dans la base, ce qui évite de les renvoyer.
+      - name: Save watch state
+        if: always() && hashFiles('hosted/state/specula.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: hosted/state
+          key: specula-state-${{ github.run_id }}

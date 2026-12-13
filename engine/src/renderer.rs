@@ -187,48 +187,33 @@ fn build_embed(
     let desc_budget = MAX_EMBED_DESCRIPTION.min(MAX_EMBED_TOTAL.saturating_sub(overhead));
     description = truncate_preserving_codeblocks(&description, desc_budget);
 
-    let footer_text = format!(
-        "{} · {}",
-        ctx.feed.name,
-        a.published
-            .as_deref()
-            .map(|t| t.get(..10).unwrap_or(t).to_string())
-            .unwrap_or_else(|| "no date".to_string())
-    );
+    // One footer line instead of side-by-side inline fields: inline columns
+    // wrap unevenly on Discord and made embeds hard to scan. The date is
+    // already shown by `timestamp`.
+    let footer_text = match ctx.template {
+        Template::Compact => ctx.feed.name.clone(),
+        Template::Standard | Template::Detailed => format!(
+            "{} · {} · pertinence {:.0} %",
+            ctx.feed.name,
+            importance_label(&scored.importance),
+            scored.score * 100.0
+        ),
+    };
 
     let mut fields = Vec::new();
-    match ctx.template {
-        Template::Compact => {}
-        Template::Standard | Template::Detailed => {
-            fields.push(EmbedField {
-                name: "Importance".into(),
-                value: importance_label(&scored.importance).into(),
-                inline: true,
-            });
-            fields.push(EmbedField {
-                name: "Score".into(),
-                value: format!(
-                    "Pertinence {:.0}% · Priorité {:.0}%",
-                    scored.score * 100.0,
-                    scored.priority_score * 100.0
-                ),
-                inline: true,
-            });
-            if !ctx.related_names.is_empty() {
-                fields.push(EmbedField {
-                    name: "Confirmé par".into(),
-                    value: truncate_chars(&ctx.related_names.join(", "), MAX_FIELD_VALUE, "…"),
-                    inline: true,
-                });
-            }
-        }
+    if ctx.template != Template::Compact && !ctx.related_names.is_empty() {
+        fields.push(EmbedField {
+            name: "Aussi couvert par".into(),
+            value: truncate_chars(&short_list(ctx.related_names, 3), MAX_FIELD_VALUE, "…"),
+            inline: false,
+        });
     }
     if ctx.template == Template::Detailed {
         if let Some(src) = a.author.as_deref() {
             fields.push(EmbedField {
                 name: "Auteur".into(),
                 value: truncate_chars(src, MAX_FIELD_VALUE, "…"),
-                inline: true,
+                inline: false,
             });
         }
     }
@@ -268,15 +253,13 @@ fn digest_description(d: &ArticleDigest) -> String {
     }
     if !d.why_it_matters.is_empty() {
         out.push_str(&format!(
-            "\n**Pourquoi c'est important** {}",
+            "\n**Pourquoi c'est important :** {}",
             clean_text(&d.why_it_matters)
         ));
     }
     out
 }
 
-/// Build the payload for a daily/weekly digest message: a single embed that
-/// lists the period's top articles as markdown links (§4.10).
 /// One entry of the curated digest: article + optional LLM justification.
 pub struct DigestItem {
     pub title: String,
@@ -288,56 +271,53 @@ pub struct DigestItem {
     pub reason: Option<String>,
 }
 
+/// Weekly/daily top: one embed, a numbered list in the description (field
+/// names do not render markdown links on Discord, descriptions do).
 pub fn build_digest_payload(
-    theme_name: &str,
+    title: &str,
     theme_color_hex: Option<&str>,
     channel_name: &str,
-    period_label: &str,
     items: &[DigestItem],
 ) -> DiscordPayload {
-    let mut fields: Vec<EmbedField> = Vec::new();
-    for it in items.iter().take(15) {
+    let mut description = String::new();
+    for (i, it) in items.iter().take(15).enumerate() {
         let marker = match it.importance.as_str() {
             "critical" => "🔴 ",
             "high" => "🟠 ",
             _ => "",
         };
-        let mut meta: Vec<&str> = Vec::new();
+        let link_title = truncate_chars(&clean_text(&it.title), 120, "…").replace(['[', ']'], "");
+        let mut meta: Vec<String> = Vec::new();
         if !it.source_name.is_empty() {
-            meta.push(&it.source_name);
+            meta.push(it.source_name.clone());
         }
         if !it.date.is_empty() {
-            meta.push(&it.date);
+            meta.push(it.date.clone());
         }
-        let value = match &it.reason {
-            Some(r) => format!("{} · {}", clean_text(r), meta.join(" · ")),
-            None => meta.join(" · "),
-        };
-        fields.push(EmbedField {
-            name: truncate_chars(
-                &format!("{marker}[{}]({})", clean_text(&it.title), it.url),
-                MAX_EMBED_TITLE,
-                "…",
-            ),
-            value: truncate_chars(&value, 1024, "…"),
-            inline: false,
-        });
+        let mut entry = format!("**{}.** {marker}[{link_title}]({})\n", i + 1, it.url);
+        if let Some(r) = it.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+            entry.push_str(&format!("{}\n", truncate_chars(&clean_text(r), 200, "…")));
+        }
+        entry.push_str(&format!("↳ {}\n\n", meta.join(" · ")));
+        if description.chars().count() + entry.chars().count() > MAX_EMBED_DESCRIPTION - 64 {
+            break;
+        }
+        description.push_str(&entry);
+    }
+    if description.is_empty() {
+        description = "Rien de marquant sur la période.".into();
     }
     let embed = Embed {
-        title: truncate_chars(
-            &format!("📡 Digest {theme_name} · {period_label}"),
-            MAX_EMBED_TITLE,
-            "…",
-        ),
+        title: truncate_chars(title, MAX_EMBED_TITLE, "…"),
         url: None,
-        description: None,
+        description: Some(description.trim_end().to_string()),
         color: theme_color(theme_color_hex, &Importance::Normal),
         footer: Some(Footer {
             text: truncate_chars(&format!("Specula · {channel_name}"), MAX_FOOTER, "…"),
         }),
         image: None,
         thumbnail: None,
-        fields,
+        fields: Vec::new(),
         timestamp: Some(crate::timeutil::now_rfc3339()),
     };
     DiscordPayload {
@@ -353,9 +333,23 @@ pub fn build_digest_payload(
 
 fn importance_label(i: &Importance) -> &'static str {
     match i {
-        Importance::Normal => "Normale",
-        Importance::High => "Élevée",
-        Importance::Critical => "Critique",
+        Importance::Normal => "importance normale",
+        Importance::High => "🟠 importance élevée",
+        Importance::Critical => "🔴 critique",
+    }
+}
+
+/// "A, B, C +2" — keeps the field on one or two lines.
+fn short_list(names: &[String], max: usize) -> String {
+    let shown = names
+        .iter()
+        .take(max)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().saturating_sub(max) {
+        0 => shown,
+        more => format!("{shown} +{more}"),
     }
 }
 
@@ -448,6 +442,7 @@ mod tests {
             importance: Importance::Normal,
             reasons: vec![],
             keyword_hits: 0,
+            title_keyword_hits: 0,
             themed: false,
         }
     }

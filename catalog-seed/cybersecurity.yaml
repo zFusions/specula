@@ -167,28 +167,6 @@ feeds:
     last_verified_at: "2026-11-17"
 
   # Sources additionnelles trouvées via recherche EXA — blogs techniques et médias spécialisés
-  - id: ip73
-    name: "IP73"
-    feed_url: "https://ip73.fr/rss.xml"
-    site_url: "https://ip73.fr"
-    language: "fr"
-    themes: ["cybersecurity", "ai"]
-    source_type: media
-    trust_level: 2
-    avg_publish_frequency_hours: 12
-    last_verified_at: "2026-12-06"
-
-  - id: the-record
-    name: "The Record"
-    feed_url: "https://therecord.media/feed"
-    site_url: "https://therecord.media"
-    language: "en"
-    themes: ["cybersecurity"]
-    source_type: media
-    trust_level: 3
-    avg_publish_frequency_hours: 6
-    last_verified_at: "2026-12-06"
-
   - id: portswigger-research
     name: "PortSwigger Research"
     feed_url: "https://portswigger.net/research/rss"
@@ -222,3 +200,35 @@ feeds:
     avg_publish_frequency_hours: 12
     last_verified_at: "2026-12-06"
 
+  - id: cert-fr
+    name: "CERT-FR (ANSSI)"
+    feed_url: "https://www.cert.ssi.gouv.fr/feed/"
+    site_url: "https://www.cert.ssi.gouv.fr"
+    language: "fr"
+    themes: ["cybersecurity"]
+    source_type: security_bulletin
+    trust_level: 3
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-12-13"
+
+  - id: databreaches-net
+    name: "DataBreaches.net"
+    feed_url: "https://databreaches.net/feed/"
+    site_url: "https://databreaches.net"
+    language: "en"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 6
+    last_verified_at: "2026-12-13"
+
+  - id: zataz
+    name: "ZATAZ"
+    feed_url: "https://www.zataz.com/feed/"
+    site_url: "https://www.zataz.com"
+    language: "fr"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-13"

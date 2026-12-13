@@ -86,7 +86,7 @@ impl OllamaClient {
                     .collect()
             })
             .unwrap_or_default();
-        names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+        names.sort_by_key(|a| a.to_lowercase());
         names.dedup();
         Ok(names)
     }
@@ -148,7 +148,13 @@ impl OllamaClient {
     ) -> ArticleDigest {
         if self.is_available() {
             let result = if theme.is_some() {
-                self.digest_article_themed_llm(article, feed_name, preferences, theme, feedback_notes)
+                self.digest_article_themed_llm(
+                    article,
+                    feed_name,
+                    preferences,
+                    theme,
+                    feedback_notes,
+                )
             } else {
                 self.digest_article_llm(article, feed_name)
             };
@@ -438,33 +444,66 @@ fn parse_profile_documents(out: &str) -> EngineResult<ProfileDocuments> {
 }
 
 /// Deterministic digest built from the feed excerpt — no LLM needed.
-/// Used when Ollama is disabled, absent, or fails.
-pub fn extractive_digest(article: &Article, feed_name: &str) -> ArticleDigest {
+/// Used when Ollama is disabled, absent, or fails. Feed boilerplate (WordPress
+/// "appeared first on", tag lists, a summary that just repeats the title) is
+/// dropped, and "why it matters" stays empty: an invented reason is worse
+/// than none, and the renderer hides the empty line.
+pub fn extractive_digest(article: &Article, _feed_name: &str) -> ArticleDigest {
     let summary = clean_text(article.summary.as_deref().unwrap_or(""));
-    let sentences: Vec<&str> = summary
-        .split(['.', '!', '?'])
-        .map(|s| s.trim())
-        .filter(|s| s.len() > 20)
+    let title_norm = crate::text::normalize_title(&article.title);
+    let mut sentences: Vec<String> = crate::text::split_sentences(&summary)
+        .into_iter()
+        .filter(|s| s.chars().count() > 20 && !is_feed_boilerplate(s))
         .collect();
+    // A summary that opens by repeating the title adds nothing.
+    if let Some(first) = sentences.first() {
+        let first_norm = crate::text::normalize_title(first);
+        if !title_norm.is_empty() && first_norm.starts_with(&title_norm) {
+            let rest = first_norm[title_norm.len()..].trim().to_string();
+            if rest.split_whitespace().count() < 4 {
+                sentences.remove(0);
+            } else if let Some(stripped) = strip_title_prefix(first, &article.title) {
+                sentences[0] = stripped;
+            }
+        }
+    }
     let tldr = if sentences.is_empty() {
-        "Pas de résumé disponible — lire l'article complet.".to_string()
+        "Pas de résumé dans le flux : ouvre l'article pour le détail.".to_string()
     } else {
-        sentences[..sentences.len().min(2)].join(". ") + "."
+        sentences[..sentences.len().min(2)].join(" ")
     };
     let start = sentences.len().min(2);
-    let end = sentences.len().min(5);
-    let key_points: Vec<String> = sentences[start..end]
-        .iter()
-        .map(|s| format!("{s}."))
-        .collect();
+    let end = sentences.len().min(4);
     ArticleDigest {
         title: clean_text(&article.title),
         tldr,
-        key_points,
-        why_it_matters: format!("Publié par {feed_name}."),
+        key_points: sentences[start..end].to_vec(),
+        why_it_matters: String::new(),
         ai_generated: false,
         relevant: None,
     }
+}
+
+/// Footer lines feeds append to every excerpt.
+fn is_feed_boilerplate(sentence: &str) -> bool {
+    let s = sentence.to_lowercase();
+    s.contains("appeared first on")
+        || s.contains("est apparu en premier sur")
+        || s.starts_with("tags:")
+        || s.starts_with("the post ")
+        || s.starts_with("read more")
+        || s.starts_with("continue reading")
+        || s.starts_with("lire la suite")
+}
+
+/// "Title Rest of sentence." → "Rest of sentence." when the sentence starts
+/// with the exact title text.
+fn strip_title_prefix(sentence: &str, title: &str) -> Option<String> {
+    let title = clean_text(title);
+    let rest = sentence.strip_prefix(title.as_str())?.trim_start();
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
 }
 
 #[cfg(test)]
@@ -530,5 +569,31 @@ mod tests {
         let d = extractive_digest(&a, "Feed");
         assert!(!d.tldr.is_empty());
         assert!(!d.ai_generated);
+    }
+
+    #[test]
+    fn extractive_keeps_versions_and_drops_boilerplate() {
+        let a = Article {
+            title: "OpenAI launches GPT-6.3 Astra".into(),
+            url: "https://x".into(),
+            published: None,
+            summary: Some(
+                "OpenAI is releasing GPT-6.3 Astra less than a month after its predecessor. \
+                 It processes audio and video directly without transcripts. \
+                 The article OpenAI launches GPT-6.3 Astra appeared first on The Decoder."
+                    .into(),
+            ),
+            image: None,
+            author: None,
+        };
+        let d = extractive_digest(&a, "The Decoder");
+        assert!(
+            d.tldr.contains("GPT-6.3 Astra less than a month"),
+            "{}",
+            d.tldr
+        );
+        assert!(!d.tldr.contains("appeared first"));
+        assert!(d.key_points.is_empty());
+        assert!(d.why_it_matters.is_empty());
     }
 }

@@ -35,6 +35,8 @@ pub struct ScoredArticle {
     /// Thematic keyword hits (title+summary). 0 on unthemed channels is
     /// meaningless — gate on `themed` instead.
     pub keyword_hits: usize,
+    /// Thematic keyword hits in the title alone — the strong signal.
+    pub title_keyword_hits: usize,
     /// Whether the channel had a theme profile attached.
     pub themed: bool,
 }
@@ -99,9 +101,9 @@ pub fn score_article(
     };
 
     // --- keyword relevance (0..1) ---
-    let (keyword_score, critical_hit, keyword_hits) = match theme {
+    let (keyword_score, critical_hit, keyword_hits, title_keyword_hits) = match theme {
         Some(t) => keyword_scores(article, t),
-        None => (0.5, false, vec![]),
+        None => (0.5, false, vec![], 0),
     };
     let keyword_hit_count = keyword_hits.len();
     for kw in &keyword_hits {
@@ -147,7 +149,9 @@ pub fn score_article(
     };
     reasons.push(format!("importance {:.0}/100", priority_score * 100.0));
 
-    let importance = if critical_hit {
+    // Critical means "alert now": the critical term must be in the title. A
+    // CVE mentioned in passing in an AI post's excerpt is not an alert.
+    let importance = if direct_critical_hit {
         Importance::Critical
     } else if priority_score >= 0.75 || (feed.trust_level == Some(3) && !keyword_hits.is_empty()) {
         Importance::High
@@ -164,22 +168,28 @@ pub fn score_article(
         importance,
         reasons,
         keyword_hits: keyword_hit_count,
+        title_keyword_hits,
         themed: theme.is_some(),
     }
 }
 
-fn keyword_scores(article: &Article, theme: &ThemeProfile) -> (f64, bool, Vec<String>) {
+fn keyword_scores(article: &Article, theme: &ThemeProfile) -> (f64, bool, Vec<String>, usize) {
+    let title = normalize_title(&article.title);
     let haystack = normalize_title(&format!(
         "{} {}",
         article.title,
         article.summary.as_deref().unwrap_or("")
     ));
     let mut hits = Vec::new();
+    let mut title_hits = 0;
     let mut critical_hit = false;
     for kw in &theme.keywords {
         let norm = normalize_title(kw);
         if contains_phrase(&haystack, &norm) {
             hits.push(kw.clone());
+            if contains_phrase(&title, &norm) {
+                title_hits += 1;
+            }
         }
     }
     for kw in &theme.critical_keywords {
@@ -187,10 +197,13 @@ fn keyword_scores(article: &Article, theme: &ThemeProfile) -> (f64, bool, Vec<St
         if contains_phrase(&haystack, &norm) {
             critical_hit = true;
             hits.push(format!("!{kw}"));
+            if contains_phrase(&title, &norm) {
+                title_hits += 1;
+            }
         }
     }
     let score = (hits.len() as f64 / 3.0).min(1.0);
-    (score, critical_hit, hits)
+    (score, critical_hit, hits, title_hits)
 }
 
 /// True if the article is too old for the channel's realtime window.
