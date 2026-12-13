@@ -14,7 +14,7 @@ use specula_engine::discord::DiscordClient;
 use specula_engine::fetcher::HttpClient;
 use specula_engine::pipeline::{self, CycleOptions, CycleReport};
 use specula_engine::store::{
-    ChannelRow, InterestAnswer, ProfileDocuments, ProfileRevision, Store, WatchPreferences,
+    InterestAnswer, ProfileDocuments, ProfileRevision, Store, WatchPreferences,
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
@@ -146,28 +146,6 @@ fn discord_display_name(user: &serde_json::Value) -> String {
     user.get("username")
         .and_then(|v| v.as_str())
         .unwrap_or("bot")
-        .to_string()
-}
-
-fn discord_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
-                c
-            } else if c.is_whitespace() {
-                '-'
-            } else {
-                c.to_ascii_lowercase()
-            }
-        })
-        .collect();
-    cleaned
-        .trim_matches('-')
-        .chars()
-        .take(90)
-        .collect::<String>()
-        .trim_end_matches('-')
         .to_string()
 }
 

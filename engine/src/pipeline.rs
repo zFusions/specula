@@ -218,6 +218,14 @@ pub fn run_cycle(
         }
     }
 
+    // Too old for every channel: never sent, so not worth comparing (the
+    // grouping below is quadratic).
+    let max_age = channels
+        .iter()
+        .map(|c| c.max_article_age_hours)
+        .fold(opts.max_article_age_hours, f64::max);
+    candidates.retain(|c| !scorer::exceeds_max_age(&c.article, max_age));
+
     // Fold articles about the same story (across feeds) into one candidate.
     // The best source becomes the representative (most trusted feed, then
     // the richest excerpt); the others only count as corroboration.
