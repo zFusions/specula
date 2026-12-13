@@ -21,11 +21,11 @@
 
 Chaque heure, Specula :
 
-1. lit une soixantaine de sources choisies à la main (BleepingComputer, CERT-FR, The Hacker News, OpenAI, Google DeepMind, The Verge, Hacker News…) ;
-2. jette ce qui ne te concerne pas : hors sujet, sponsorisé, trop vieux ;
-3. regroupe les articles qui parlent du même sujet et n'en garde qu'un, le plus fiable. Une annonce reprise par cinq médias arrive une seule fois, avec la mention « Aussi couvert par » ;
-4. écrit un résumé court en français ;
-5. poste le tout dans ton serveur Discord, un salon par thème.
+1. Lit une soixantaine de sources choisies à la main (BleepingComputer, CERT-FR, The Hacker News, OpenAI, Google DeepMind, The Verge, Hacker News…) ;
+2. Jette ce qui ne te concerne pas : hors sujet, sponsorisé, trop vieux ;
+3. Regroupe les articles qui parlent du même sujet et n'en garde qu'un, le plus fiable. Une annonce reprise par cinq médias arrive une seule fois, avec la mention « Aussi couvert par » ;
+4. Ecrit un résumé court en français ;
+5. Poste le tout dans ton serveur Discord, un salon par thème.
 
 Le lundi, le salon **tops-de-la-semaine** reçoit les articles les plus importants de la semaine, uniquement sur les thèmes que tu suis.
 
