@@ -60,6 +60,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Bumped when a cached CMake configure goes stale (llama.cpp keeps
+          # the OpenSSL path found on the first build in CMakeCache.txt).
+          key: openssl3
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
