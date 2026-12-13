@@ -200,5 +200,3 @@ Sécurité : le contenu des flux n'est jamais interprété (HTML retiré, aucune
 ## Licence
 
 MIT, voir [LICENSE](LICENSE).
-
-<sub>Developped by AzurHOSTS.com and powered by AzurWare.fr.</sub>
