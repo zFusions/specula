@@ -46,11 +46,16 @@ jobs:
           libwebkit2gtk-4.1-dev build-essential curl wget file
           libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
           libglib2.0-dev libdbus-1-dev pkg-config
-      # llama.cpp vendors cpp-httplib, which links OpenSSL: CMake does not
-      # look in Homebrew's prefix on its own.
-      - name: Point CMake at Homebrew OpenSSL
+      # llama.cpp vendors cpp-httplib, which links OpenSSL::SSL. The runner
+      # image ships OpenSSL 4, whose version CMake's FindOpenSSL cannot read,
+      # so the SSL target is never created: build against OpenSSL 3.
+      - name: Point CMake at OpenSSL 3
         if: matrix.os == 'macos-latest'
-        run: echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
