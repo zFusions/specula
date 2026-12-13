@@ -1,23 +1,25 @@
-# Hosted watch configuration — used by `specula run-cycle` on CI runners.
-# The desktop app writes its own config.toml; this file is the headless one.
+# Réglages de la veille hébergée (GitHub Actions).
+# L'app de bureau a son propre config.toml : ce fichier ne sert qu'en ligne.
 
 config_version = 1
 
 [engine]
-# First fetch marks everything seen without sending (no flood on day one).
-# Temporarily enabled for the initial hosted test — safe to keep: it only
-# applies while a feed has never been fetched (last_fetched_at is null),
-# and the persisted DB records it after the first cycle.
-send_backfill = true
-fetch_interval_minutes = 360
+# Premier passage sur un flux : les articles sont marqués comme vus sans être
+# envoyés, pour ne pas inonder Discord le premier jour.
+send_backfill = false
+# Ignoré en ligne : chaque lancement du workflow (toutes les heures) relit
+# tous les flux. La fréquence se règle dans .github/workflows/veille.yml.
+fetch_interval_minutes = 60
+# Un article plus vieux que ça n'est jamais envoyé.
 max_article_age_hours = 48.0
 retention_days = 90
+# Fenêtre anti-doublons : un même sujet n'est pas renvoyé pendant 7 jours.
 dedup_window_hours = 168
 language = "fr"
-# The embedded GGUF model (gemma3-1b, ~1 GB) is downloaded once into
-# $XDG_DATA_HOME/specula/models and cached by GitHub Actions between runs.
-# It powers the LLM relevance verdict (RELEVANT: oui/non) and the FR digest.
+# Petit modèle IA embarqué (gemma3 1B, ~1 Go, vérifié par SHA-256) : il écrit
+# les résumés en français et écarte les articles hors sujet. Si le modèle ne
+# répond pas, Specula envoie un résumé simple tiré du flux.
 ollama_enabled = true
 
 [discord]
-# Delivery goes through the SPECULA_WEBHOOK_URL secret, not guild channels.
+# La destination vient des secrets GitHub (bot ou webhook), pas d'ici.
