@@ -1,6 +1,6 @@
 //! Idempotent Discord guild setup: category, themed channels, digest channels.
 
-use crate::discord::{DiscordClient, discord_channel_name};
+use crate::discord::{discord_channel_name, DiscordClient};
 use crate::error::EngineResult;
 use crate::store::{ChannelRow, Store, ThemeRow};
 
@@ -18,7 +18,9 @@ pub fn themes_for_provisioning(store: &Store) -> EngineResult<Vec<ThemeRow>> {
 }
 
 /// Create the "Specula" category + one realtime channel per active theme +
-/// weekly/daily top channels. Registers rows in SQLite. Idempotent.
+/// the weekly top channel. Registers rows in SQLite. Idempotent: runs every
+/// hosted cycle, so it must keep `last_digest_at` (else the weekly top would
+/// be considered never sent and go out again).
 pub fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) -> EngineResult<()> {
     let category = client.ensure_category(guild_id, "Specula")?;
 
@@ -32,13 +34,19 @@ pub fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) ->
 
     let mut names: Vec<String> = wanted.iter().map(|(_, n)| n.clone()).collect();
     names.push("tops-de-la-semaine".into());
-    names.push("tops-du-jour".into());
 
     let channels = client.ensure_channels(guild_id, &category, &names)?;
     let mut iter = channels.into_iter();
 
     let active_ids: std::collections::HashSet<String> =
         store.active_theme_ids()?.into_iter().collect();
+    let existing = store.channels(false)?;
+    let last_digest = |name: &str| {
+        existing
+            .iter()
+            .filter(|c| c.guild_id == guild_id && c.name == name)
+            .find_map(|c| c.last_digest_at.clone())
+    };
 
     for (theme, chan_name) in &wanted {
         let (channel_id, _) = iter.next().expect("aligned with theme names");
@@ -94,30 +102,12 @@ pub fn provision_guild(client: &DiscordClient, store: &Store, guild_id: &str) ->
         ping_user_id: None,
         ping_min_importance: "critical".into(),
         enabled: true,
-        last_digest_at: None,
+        last_digest_at: last_digest(top_name),
     })?;
 
-    let day_name = "tops-du-jour";
-    let (day_id, _) = iter.next().expect("daily channel aligned");
-    store.delete_channel_named(guild_id, day_name)?;
-    store.upsert_channel(&ChannelRow {
-        id: day_id.clone(),
-        guild_id: guild_id.to_string(),
-        name: day_name.into(),
-        theme_id: None,
-        category_id: Some(category),
-        mode: "daily".into(),
-        template: "standard".into(),
-        min_score: 0.0,
-        max_articles_per_cycle: 15,
-        max_article_age_hours: 48.0,
-        digest_hour: Some(12),
-        ping_role_id: None,
-        ping_user_id: None,
-        ping_min_importance: "critical".into(),
-        enabled: true,
-        last_digest_at: None,
-    })?;
+    // The daily top was dropped (the weekly one covers it). Forget its row so
+    // nothing posts there anymore; the Discord channel itself can be deleted.
+    store.delete_channel_named(guild_id, "tops-du-jour")?;
 
     Ok(())
 }

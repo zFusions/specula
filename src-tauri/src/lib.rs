@@ -126,8 +126,7 @@ fn run_cycle_core(state: &AppState, dry_run: bool) -> Result<CycleReport, String
         let discord = discord_client(state)?;
         let mut opts = cycle_options(&cfg);
         opts.dry_run = dry_run || discord.is_none();
-        let report =
-            pipeline::run_cycle(&state.store, &http, discord.as_ref(), &opts, None);
+        let report = pipeline::run_cycle(&state.store, &http, discord.as_ref(), &opts, None);
         let _ = state
             .store
             .state_set(STATE_LAST_CYCLE, &specula_engine::timeutil::now_rfc3339());
@@ -273,9 +272,7 @@ fn list_deliveries(
 }
 
 #[tauri::command]
-fn list_interest_answers(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<InterestAnswer>, String> {
+fn list_interest_answers(state: tauri::State<'_, AppState>) -> Result<Vec<InterestAnswer>, String> {
     state.store.interest_answers().map_err(|e| e.to_string())
 }
 
@@ -308,8 +305,7 @@ fn save_profile(
         .replace_interest_answers(&answers)
         .map_err(|e| e.to_string())?;
     if preferences.active_theme_ids.is_empty() {
-        preferences.active_theme_ids =
-            specula_engine::store::derive_active_theme_ids(&answers);
+        preferences.active_theme_ids = specula_engine::store::derive_active_theme_ids(&answers);
     }
     state
         .store
@@ -320,9 +316,7 @@ fn save_profile(
 }
 
 #[tauri::command]
-fn profile_revisions(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<ProfileRevision>, String> {
+fn profile_revisions(state: tauri::State<'_, AppState>) -> Result<Vec<ProfileRevision>, String> {
     state.store.profile_revisions().map_err(|e| e.to_string())
 }
 
@@ -340,9 +334,7 @@ fn restore_profile_revision(
 }
 
 #[tauri::command]
-fn read_profile_documents(
-    state: tauri::State<'_, AppState>,
-) -> Result<ProfileDocuments, String> {
+fn read_profile_documents(state: tauri::State<'_, AppState>) -> Result<ProfileDocuments, String> {
     state
         .store
         .read_profile_documents(&state.data_dir)
@@ -357,18 +349,21 @@ async fn generate_profile_documents(
     let data_dir = state.data_dir.clone();
     let cfg = load_config(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        let fallback = store.fallback_profile_documents().map_err(|e| e.to_string())?;
-        let docs = if cfg.engine.ollama_enabled {
-            let client = specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
-                url: cfg.engine.ollama_url.clone(),
-                model: cfg.engine.ollama_model.clone(),
-                language: if cfg.engine.language.is_empty() {
-                    "fr".into()
-                } else {
-                    cfg.engine.language.clone()
-                },
-            })
+        let fallback = store
+            .fallback_profile_documents()
             .map_err(|e| e.to_string())?;
+        let docs = if cfg.engine.ollama_enabled {
+            let client =
+                specula_engine::ollama::OllamaClient::new(specula_engine::ollama::OllamaConfig {
+                    url: cfg.engine.ollama_url.clone(),
+                    model: cfg.engine.ollama_model.clone(),
+                    language: if cfg.engine.language.is_empty() {
+                        "fr".into()
+                    } else {
+                        cfg.engine.language.clone()
+                    },
+                })
+                .map_err(|e| e.to_string())?;
             let answers = store.interest_answers().map_err(|e| e.to_string())?;
             let preferences = store.watch_preferences().map_err(|e| e.to_string())?;
             client
@@ -378,11 +373,7 @@ async fn generate_profile_documents(
             fallback
         };
         store
-            .write_profile_documents(
-                &data_dir,
-                &docs.profile_markdown,
-                &docs.keywords_markdown,
-            )
+            .write_profile_documents(&data_dir, &docs.profile_markdown, &docs.keywords_markdown)
             .map_err(|e| e.to_string())?;
         Ok(docs)
     })
@@ -782,9 +773,10 @@ pub fn run() {
 
     // En dev, pas de single-instance (sinon vieille WebView sans Vite).
     #[cfg(not(debug_assertions))]
-    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
-        |app, _argv, _cwd| show_main_window(app),
-    ));
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main_window(app)
+        }));
     #[cfg(debug_assertions)]
     let builder = tauri::Builder::default();
 

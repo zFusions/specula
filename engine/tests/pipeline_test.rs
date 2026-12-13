@@ -324,50 +324,51 @@ fn old_articles_filtered_by_max_age() {
 }
 
 #[test]
-fn title_duplicates_across_cycle_are_caught() {
+fn same_story_from_two_feeds_is_sent_once() {
     let store = setup_store();
-    let counter = Arc::new(AtomicUsize::new(0));
-    let c = counter.clone();
-    let handler: Handler = Arc::new(move |_req| {
-        let n = c.fetch_add(1, Ordering::SeqCst);
-        let items: Vec<(&str, &str, &str)> = if n == 0 {
-            vec![(
-                "OpenAI releases GPT-6 today",
-                "https://ex.com/v1",
-                "Mon, 17 Nov 2026 09:00:00 +0000",
-            )]
-        } else {
-            vec![
-                (
-                    "OpenAI releases GPT-6 today",
-                    "https://ex.com/v1",
-                    "Mon, 17 Nov 2026 09:00:00 +0000",
-                ),
-                // Same story, different URL and wording — title similarity dup.
-                (
-                    "OpenAI GPT-6 release announced today",
-                    "https://other.com/v2",
-                    "Mon, 17 Nov 2026 10:00:00 +0000",
-                ),
-            ]
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let handler: Handler = Arc::new(move |req| {
+        // Two fetches per cycle (feed1, feed2): the first cycle is baseline.
+        let second_cycle = c.fetch_add(1, Ordering::SeqCst) >= 2;
+        let date = recent_rfc2822();
+        let item: (String, String) = match (second_cycle, req.path.as_str()) {
+            (false, p) => (
+                format!("Baseline model post {p}"),
+                format!("https://ex.com/old{p}"),
+            ),
+            (true, "/feed1") => (
+                "OpenAI launches GPT-6.3 Astra model with native audio".into(),
+                "https://ex.com/astra".into(),
+            ),
+            // Same story, other outlet, wording rewritten.
+            (true, _) => (
+                "[AINews] GPT-6.3 Astra: OpenAI's new model is 3x cheaper with native audio".into(),
+                "https://other.com/ainews-astra".into(),
+            ),
         };
         MockResponse {
             status: 200,
             headers: vec![("Content-Type".into(), "application/rss+xml".into())],
-            body: rss(&items).into_bytes(),
+            body: rss(&[(item.0.as_str(), item.1.as_str(), date.as_str())]).into_bytes(),
         }
     });
     let server = MockServer::start(handler);
-    update_feed_url(&store, "feed1", &format!("{}/feed", server.addr));
+    update_feed_url(&store, "feed1", &format!("{}/feed1", server.addr));
+    store
+        .upsert_feed(&feed_def(
+            "feed2",
+            "Feed Two",
+            &format!("{}/feed2", server.addr),
+        ))
+        .unwrap();
 
     let http = HttpClient::new(true).unwrap();
-    let _ = run_cycle(&store, &http, None, &opts(), None); // first fetch: backfill only
+    let _ = run_cycle(&store, &http, None, &opts(), None); // first fetch: baseline only
     let r2 = run_cycle(&store, &http, None, &opts(), None);
 
-    // v1 is URL dup; v2 has a new URL but similar title → title dup.
-    assert_eq!(r2.articles_duplicate_url, 1);
-    assert!(r2.articles_duplicate_title >= 1);
-    assert_eq!(r2.dry_run_payloads.len(), 0);
+    assert_eq!(r2.articles_duplicate_title, 1, "{r2:?}");
+    assert_eq!(r2.dry_run_payloads.len(), 1, "{r2:?}");
 }
 
 fn update_feed_url(store: &Store, id: &str, url: &str) {

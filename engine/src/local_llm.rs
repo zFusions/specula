@@ -2,6 +2,8 @@
 //! no Ollama server required. Mirrors how Handy ships ggml models.
 
 use std::io::{Read, Write};
+
+use sha2::Digest;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,6 +18,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use crate::error::{EngineError, EngineResult};
 
 const MODEL_FILE: &str = "gemma3-1b-it-qat.gguf";
+const MODEL_SHA256: &str = "57c9b4a897df8d1ba26a152eb7b98e8dc743e21a5d5492f8183270565b84932b";
 const MODEL_URL: &str = "https://registry.ollama.ai/v2/library/gemma3/blobs/sha256:57c9b4a897df8d1ba26a152eb7b98e8dc743e21a5d5492f8183270565b84932b";
 const STOP_TOKEN: &str = "<end_of_turn>";
 const N_CTX: u32 = 8192;
@@ -54,15 +57,31 @@ fn ensure_model(data_dir: &Path) -> EngineResult<PathBuf> {
         )));
     }
     let mut file = std::fs::File::create(&tmp)?;
+    let mut hasher = sha2::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = resp.read(&mut buf)?;
         if n == 0 {
             break;
         }
+        hasher.update(&buf[..n]);
         file.write_all(&buf[..n])?;
     }
     file.sync_all()?;
+    drop(file);
+    // The model is native code input for llama.cpp: never load a file that
+    // is not byte-for-byte the pinned blob (truncated or tampered download).
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if digest != MODEL_SHA256 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(EngineError::Other(format!(
+            "model checksum mismatch (got {digest})"
+        )));
+    }
     std::fs::rename(&tmp, &path)?;
     Ok(path)
 }

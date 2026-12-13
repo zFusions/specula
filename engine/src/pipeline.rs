@@ -187,9 +187,6 @@ pub fn run_cycle(
                 last_modified,
             }) => {
                 let first_fetch = feed.last_fetched_at.is_none();
-                let mut recent_norms = store
-                    .recent_title_norms(&window_start(opts.dedup_window_hours), 500)
-                    .unwrap_or_default();
                 let mut feed_articles = 0usize;
                 for article in articles {
                     feed_articles += 1;
@@ -199,7 +196,6 @@ pub fn run_cycle(
                         article,
                         first_fetch,
                         opts,
-                        &mut recent_norms,
                         &mut candidates,
                         &mut report,
                     );
@@ -222,29 +218,52 @@ pub fn run_cycle(
         }
     }
 
-    // Fold cross-feed near-duplicates into their first representative. This
-    // happens after fetching so corroboration boosts importance without
-    // publishing the same story repeatedly.
+    // Fold articles about the same story (across feeds) into one candidate.
+    // The best source becomes the representative (most trusted feed, then
+    // the richest excerpt); the others only count as corroboration.
     let mut clustered: Vec<Candidate> = Vec::new();
     for candidate in candidates {
-        let norm = normalize_title(&candidate.article.title);
-        if let Some(existing) = clustered
-            .iter_mut()
-            .find(|item| dedup::titles_match(&norm, &normalize_title(&item.article.title)))
-        {
-            if !existing.source_ids.contains(&candidate.feed.id) {
-                existing.source_count += 1;
-                existing.source_ids.push(candidate.feed.id.clone());
-            }
-            if existing.feed.id != candidate.feed.id
-                && !existing.related_sources.contains(&candidate.feed.name)
-            {
-                existing.related_sources.push(candidate.feed.name);
-            }
-        } else {
+        // Never within one feed: "CISA Adds One Known Exploited Vulnerability
+        // to Catalog" comes back with a new CVE each time.
+        let Some(existing) = clustered.iter_mut().find(|item| {
+            !item.source_ids.contains(&candidate.feed.id)
+                && dedup::same_story(&candidate.article.title, &item.article.title)
+        }) else {
             clustered.push(candidate);
+            continue;
+        };
+        report.articles_duplicate_title += 1;
+        existing.source_count += 1;
+        existing.source_ids.push(candidate.feed.id.clone());
+        let mut other = candidate;
+        if representative_rank(&other) > representative_rank(existing) {
+            std::mem::swap(&mut existing.feed, &mut other.feed);
+            std::mem::swap(&mut existing.article, &mut other.article);
+            std::mem::swap(&mut existing.canonical_url, &mut other.canonical_url);
+            std::mem::swap(&mut existing.url_hash, &mut other.url_hash);
+        }
+        // `other` now holds the non-representative source.
+        existing
+            .related_sources
+            .retain(|n| *n != existing.feed.name);
+        if other.feed.name != existing.feed.name
+            && !existing.related_sources.contains(&other.feed.name)
+        {
+            existing.related_sources.push(other.feed.name);
         }
     }
+    // A story already sent in an earlier cycle (another outlet, new wording)
+    // is not sent again.
+    let sent_titles = store
+        .recent_sent_titles(&window_start(opts.dedup_window_hours), 500)
+        .unwrap_or_default();
+    let before = clustered.len();
+    clustered.retain(|c| {
+        !sent_titles.iter().any(|(title, feed_id)| {
+            !c.source_ids.contains(feed_id) && dedup::same_story(&c.article.title, title)
+        })
+    });
+    report.articles_duplicate_title += before - clustered.len();
     let candidates = clustered;
     emit("analyse");
 
@@ -293,10 +312,22 @@ pub fn run_cycle(
         }
         realtime_idx += 1;
         emit(&format!("envoi {realtime_idx}/{realtime_total}"));
-        let theme_profile = channel
-            .theme_id
-            .as_deref()
-            .and_then(|id| theme_profiles.get(id));
+        // A channel without theme (webhook mode, cross-theme channel) is
+        // scored against the article's own active theme, so the keyword gate
+        // still applies instead of letting every post through.
+        let profile_for = |c: &Candidate| {
+            channel
+                .theme_id
+                .as_deref()
+                .or_else(|| {
+                    c.feed
+                        .themes
+                        .iter()
+                        .find(|t| active_theme_ids.contains(*t))
+                        .map(String::as_str)
+                })
+                .and_then(|id| theme_profiles.get(id))
+        };
         let theme_row = channel
             .theme_id
             .as_deref()
@@ -304,9 +335,9 @@ pub fn run_cycle(
 
         let mut scored: Vec<(&Candidate, ScoredArticle)> = candidates
             .iter()
-            .filter(|c| feed_matches_channel(&c.feed, channel))
+            .filter(|c| feed_matches_channel(&c.feed, channel, &active_theme_ids))
             .map(|c| {
-                let mut s = scorer::score_article(&c.article, &c.feed, theme_profile);
+                let mut s = scorer::score_article(&c.article, &c.feed, profile_for(c));
                 if let Some(preference) = theme_row.and_then(|theme| theme.preference.as_deref()) {
                     match preference {
                         "like" => {
@@ -379,7 +410,10 @@ pub fn run_cycle(
                 // curated keyword: trust+freshness alone floor around 0.7 for
                 // trust-3 sources, which let off-topic posts (e.g. a squid
                 // column on a security blog) slip through the score gate.
-                let keyword_gate = !s.themed || s.keyword_hits > 0;
+                // A keyword only in the excerpt is weak (a Datasette post that
+                // mentions GPT once is not AI news): ask for a title hit or
+                // at least two distinct keywords.
+                let keyword_gate = !s.themed || s.title_keyword_hits > 0 || s.keyword_hits >= 2;
                 s.importance == Importance::Critical
                     || (keyword_gate
                         && s.score >= (channel.min_score + volume_adjustment).clamp(0.0, 1.0))
@@ -662,7 +696,6 @@ fn digest_due(channel: &ChannelRow) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn maybe_send_digest(
     store: &Store,
     discord: Option<&DiscordClient>,
@@ -674,81 +707,90 @@ fn maybe_send_digest(
     if !digest_due(channel) {
         return;
     }
-    let period_hours: i64 = if channel.mode == "weekly" { 168 } else { 24 };
+    let weekly = channel.mode == "weekly";
+    let period_hours: i64 = if weekly { 168 } else { 24 };
     let since = match &channel.last_digest_at {
         Some(ts) => ts.clone(),
-        None => {
-            let dt = time::OffsetDateTime::now_utc() - time::Duration::hours(period_hours);
-            dt.format(&time::format_description::well_known::Rfc3339)
-                .unwrap_or_else(|_| now_rfc3339())
-        }
+        None => window_start(period_hours),
     };
-    // Only articles actually delivered to themed channels — the digest
-    // surfaces what passed scoring and the relevance judge. Each entry
-    // reuses the "why it matters" note captured at delivery time: no
-    // second LLM pass needed.
-    let cap = if channel.mode == "daily" { 15 } else { 10 };
-    let candidates = store
-        .recent_delivered_articles(channel.theme_id.as_deref(), &since, 60)
-        .unwrap_or_default();
-    let digest_items: Vec<renderer::DigestItem> = candidates
+    // Themes covered: the channel's own theme, or every active theme for the
+    // cross-theme top. Only articles actually delivered are listed, each with
+    // the "why it matters" note captured at delivery time.
+    let theme_ids: Vec<String> = match &channel.theme_id {
+        Some(id) => vec![id.clone()],
+        None => store.active_theme_ids().unwrap_or_default(),
+    };
+    let mut articles: Vec<crate::store::RecentArticle> = Vec::new();
+    for theme_id in &theme_ids {
+        for a in store
+            .recent_delivered_articles(Some(theme_id), &since, 60)
+            .unwrap_or_default()
+        {
+            // Same story through two themes or two outlets: list it once.
+            if !articles
+                .iter()
+                .any(|b| b.url == a.url || dedup::same_story(&a.title, &b.title))
+            {
+                articles.push(a);
+            }
+        }
+    }
+    articles.sort_by(|a, b| {
+        importance_rank(b.importance.as_deref())
+            .cmp(&importance_rank(a.importance.as_deref()))
+            .then(b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)))
+    });
+    let cap = if weekly { 10 } else { 15 };
+    let digest_items: Vec<renderer::DigestItem> = articles
         .iter()
         .take(cap)
         .map(|a| digest_item(a, a.digest_note.clone()))
         .collect();
 
-    // Dry-run / preview: build the payload but consume nothing.
-    if opts.dry_run || discord.is_none() {
-        let theme_name = channel
-            .theme_id
-            .as_deref()
-            .and_then(|id| theme_rows.get(id))
-            .map(|t| t.name.as_str())
-            .unwrap_or("Tous les thèmes");
-        let color = channel
-            .theme_id
-            .as_deref()
-            .and_then(|id| theme_rows.get(id))
-            .and_then(|t| t.color_hex.as_deref());
-        let label = if channel.mode == "weekly" {
-            "Hebdomadaire"
-        } else {
-            "Quotidien"
-        };
-        let payload =
-            renderer::build_digest_payload(theme_name, color, &channel.name, label, &digest_items);
-        report
-            .dry_run_payloads
-            .push(renderer::payload_json(&payload));
-        return;
-    }
-
-    let discord = discord.unwrap();
-    let theme_name = channel
-        .theme_id
-        .as_deref()
-        .and_then(|id| theme_rows.get(id))
-        .map(|t| t.name.as_str())
-        .unwrap_or("Tous les thèmes")
-        .to_string();
+    let theme_names: Vec<&str> = theme_ids
+        .iter()
+        .filter_map(|id| theme_rows.get(id).map(|t| t.name.as_str()))
+        .collect();
+    let label = if weekly {
+        "Top de la semaine"
+    } else {
+        "Top du jour"
+    };
+    let title = if theme_names.is_empty() {
+        format!("🏆 {label}")
+    } else {
+        format!("🏆 {label} · {}", theme_names.join(", "))
+    };
     let color = channel
         .theme_id
         .as_deref()
         .and_then(|id| theme_rows.get(id))
         .and_then(|t| t.color_hex.as_deref());
-    let label = if channel.mode == "weekly" {
-        "Hebdomadaire"
-    } else {
-        "Quotidien"
-    };
-    let payload =
-        renderer::build_digest_payload(&theme_name, color, &channel.name, label, &digest_items);
+    let payload = renderer::build_digest_payload(&title, color, &channel.name, &digest_items);
 
-    // Synthetic url_hash per digest period → UNIQUE(url_hash, channel_id)
-    // guarantees at-most-once even across restarts.
-    let digest_key = format!("digest:{}:{}", channel.id, since);
+    // Dry-run / preview: build the payload but consume nothing.
+    if opts.dry_run || discord.is_none() {
+        report
+            .dry_run_payloads
+            .push(renderer::payload_json(&payload));
+        return;
+    }
+    if digest_items.is_empty() {
+        return; // nothing delivered this period: no empty post
+    }
+    let discord = discord.unwrap();
+
+    // One key per calendar period → UNIQUE(url_hash, channel_id) makes the
+    // post at-most-once even if the channel row is re-created.
+    let now = time::OffsetDateTime::now_utc();
+    let period = if weekly {
+        let (year, week, _) = now.to_iso_week_date();
+        format!("{year}-W{week:02}")
+    } else {
+        now.date().to_string()
+    };
+    let digest_key = format!("digest:{}:{}", channel.id, period);
     let url_hash = dedup::url_hash(&digest_key);
-    let title = format!("Digest {theme_name} · {label}");
     let begin = store.delivery_begin(
         &url_hash,
         &channel.id,
@@ -792,6 +834,15 @@ fn maybe_send_digest(
     }
 }
 
+fn importance_rank(importance: Option<&str>) -> u8 {
+    match importance {
+        Some("critical") => 3,
+        Some("high") => 2,
+        Some("normal") => 1,
+        _ => 0,
+    }
+}
+
 enum FetchOutcome {
     NotModified,
     Articles {
@@ -827,7 +878,6 @@ fn process_article(
     article: Article,
     first_fetch: bool,
     opts: &CycleOptions,
-    recent_norms: &mut Vec<String>,
     candidates: &mut Vec<Candidate>,
     report: &mut CycleReport,
 ) {
@@ -844,10 +894,6 @@ fn process_article(
     }
 
     let title_norm = normalize_title(&article.title);
-    let title_dup = dedup::is_title_duplicate(&article.title, recent_norms);
-    if title_dup {
-        report.articles_duplicate_title += 1;
-    }
 
     // Record the sighting regardless of send decision: dedup history and the
     // similarity window need it. Anti-flood: on a feed's first fetch, articles
@@ -861,9 +907,6 @@ fn process_article(
         score: None,
         importance: None,
     });
-    // Feed the similarity window so later articles in the same batch are
-    // compared against this one too.
-    recent_norms.push(title_norm.clone());
     report.articles_seen += 1;
 
     if first_fetch && !opts.send_backfill {
@@ -916,7 +959,20 @@ fn is_sponsored_title(title: &str) -> bool {
     bracketed.iter().any(|m| t.contains(m))
 }
 
-fn feed_matches_channel(feed: &FeedRow, channel: &ChannelRow) -> bool {
+/// Which source of a story gets published: trusted feed first, then the
+/// longest excerpt (more material for the summary).
+fn representative_rank(c: &Candidate) -> (i64, usize) {
+    (
+        c.feed.trust_level.unwrap_or(2),
+        c.article.summary.as_deref().map_or(0, str::len),
+    )
+}
+
+fn feed_matches_channel(
+    feed: &FeedRow,
+    channel: &ChannelRow,
+    active_theme_ids: &std::collections::HashSet<String>,
+) -> bool {
     // An imported feed with no detected theme would otherwise reach no
     // themed channel at all — deliver it everywhere rather than dropping it.
     if feed.id.starts_with("import-") && feed.themes.is_empty() {
@@ -924,7 +980,8 @@ fn feed_matches_channel(feed: &FeedRow, channel: &ChannelRow) -> bool {
     }
     match &channel.theme_id {
         Some(theme) => feed.themes.iter().any(|t| t == theme),
-        None => true,
+        // Theme-less channel: only the themes the user picked.
+        None => feed.themes.iter().any(|t| active_theme_ids.contains(t)),
     }
 }
 

@@ -328,8 +328,9 @@ fn run_cycle_cmd(
             category_id: None,
             mode: "realtime".into(),
             template: "standard".into(),
-            min_score: 0.0,
-            max_articles_per_cycle: 10,
+            // Same bar as the bot's themed channels (provision.rs).
+            min_score: 0.68,
+            max_articles_per_cycle: 8,
             max_article_age_hours: cfg.engine.max_article_age_hours,
             digest_hour: None,
             ping_role_id: None,
@@ -376,4 +377,3 @@ fn run_cycle_cmd(
     }
     Ok(())
 }
-

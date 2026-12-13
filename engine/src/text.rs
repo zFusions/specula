@@ -146,6 +146,32 @@ pub fn contains_phrase(haystack: &str, needle: &str) -> bool {
     !needle.is_empty() && format!(" {haystack} ").contains(&format!(" {needle} "))
 }
 
+/// Split prose into sentences, keeping the end punctuation. A `.`, `!` or `?`
+/// only ends a sentence when followed by whitespace, so "GPT-6.3", "v1.34" or
+/// "example.com" stay whole.
+pub fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        current.push(ch);
+        if matches!(ch, '.' | '!' | '?' | '…')
+            && chars.peek().is_none_or(|next| next.is_whitespace())
+        {
+            let s = current.trim();
+            if !s.is_empty() {
+                out.push(s.to_string());
+            }
+            current.clear();
+        }
+    }
+    let s = current.trim();
+    if !s.is_empty() {
+        out.push(s.to_string());
+    }
+    out
+}
+
 /// Truncate to `max_chars` on a char boundary, appending `suffix` if cut.
 pub fn truncate_chars(input: &str, max_chars: usize, suffix: &str) -> String {
     if input.chars().count() <= max_chars {
@@ -179,6 +205,18 @@ mod tests {
         assert_eq!(
             normalize_title("CVE-2026-1234: RCE in Foo!"),
             "cve 2026 1234 rce in foo"
+        );
+    }
+
+    #[test]
+    fn sentences_keep_version_numbers() {
+        assert_eq!(
+            split_sentences("OpenAI ships GPT-6.3 Astra today. It runs on v1.34! Done"),
+            vec![
+                "OpenAI ships GPT-6.3 Astra today.",
+                "It runs on v1.34!",
+                "Done"
+            ]
         );
     }
 
