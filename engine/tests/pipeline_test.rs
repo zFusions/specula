@@ -38,10 +38,14 @@ fn rss(items: &[(&str, &str, &str)]) -> String {
     rss_desc(
         &items
             .iter()
-            .map(|(t, l, d)| (*t, *l, *d, "desc"))
+            .map(|(t, l, d)| (*t, *l, *d, EXCERPT))
             .collect::<Vec<_>>(),
     )
 }
+
+/// A complete sentence: without AI, items with no usable excerpt are skipped.
+const EXCERPT: &str =
+    "The company released a new model with better reasoning and lower prices for developers.";
 
 fn rss_desc(items: &[(&str, &str, &str, &str)]) -> String {
     let mut s = String::from(
@@ -188,7 +192,7 @@ fn second_cycle_sends_new_articles() {
     assert_eq!(
         r2.dry_run_payloads.len(),
         1,
-        "new article produces a payload"
+        "new article produces a payload: {r2:?}"
     );
 }
 
@@ -301,7 +305,7 @@ fn old_articles_filtered_by_max_age() {
                 "Recent model Y benchmark leak",
                 "https://ex.com/recent",
                 recent.as_str(),
-                "desc",
+                EXCERPT,
             ),
         ])
         .into_bytes(),
@@ -418,4 +422,75 @@ fn etag_304_skips_parse() {
 
     let r2 = http.fetch_feed(&url, etag.as_deref(), None).unwrap();
     assert!(matches!(r2, FetchResult::NotModified));
+}
+
+#[test]
+fn preview_consumes_nothing() {
+    let store = setup_store();
+    let recent = recent_rfc2822();
+    let handler: Handler = Arc::new(move |_req| MockResponse {
+        status: 200,
+        headers: vec![("Content-Type".into(), "application/rss+xml".into())],
+        body: rss(&[("Brand new model", "https://ex.com/new", recent.as_str())]).into_bytes(),
+    });
+    let server = MockServer::start(handler);
+    update_feed_url(&store, "feed1", &format!("{}/feed", server.addr));
+    let http = HttpClient::new(true).unwrap();
+    let preview = CycleOptions {
+        preview: true,
+        ..opts()
+    };
+    let p1 = run_cycle(&store, &http, None, &preview, None);
+    let p2 = run_cycle(&store, &http, None, &preview, None);
+    assert_eq!(p1.articles_seen, 1);
+    assert_eq!(p2.articles_duplicate_url, 0, "preview must not record URLs");
+    let feed = store
+        .all_feeds()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.id == "feed1")
+        .unwrap();
+    assert!(
+        feed.last_fetched_at.is_none(),
+        "preview must not touch feed state"
+    );
+}
+
+#[test]
+fn podcasts_are_not_delivered() {
+    let store = setup_store();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let c = counter.clone();
+    let recent = recent_rfc2822();
+    let handler: Handler = Arc::new(move |_req| {
+        let n = c.fetch_add(1, Ordering::SeqCst);
+        let items: Vec<(&str, &str, &str)> = if n == 0 {
+            vec![("Baseline", "https://ex.com/b", recent.as_str())]
+        } else {
+            vec![
+                (
+                    "Risky Business #812 -- model security news",
+                    "https://ex.com/p",
+                    recent.as_str(),
+                ),
+                (
+                    "Brand new model ships",
+                    "https://ex.com/new",
+                    recent.as_str(),
+                ),
+            ]
+        };
+        MockResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/rss+xml".into())],
+            body: rss(&items).into_bytes(),
+        }
+    });
+    let server = MockServer::start(handler);
+    update_feed_url(&store, "feed1", &format!("{}/feed", server.addr));
+    let http = HttpClient::new(true).unwrap();
+    let _ = run_cycle(&store, &http, None, &opts(), None);
+    let r2 = run_cycle(&store, &http, None, &opts(), None);
+    assert_eq!(r2.articles_low_value, 1, "{r2:?}");
+    assert_eq!(r2.dry_run_payloads.len(), 1, "{r2:?}");
 }

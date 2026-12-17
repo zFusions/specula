@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type FeedRow, type ThemeRow } from "../lib/ipc";
+import { api, errorMessage, type FeedRow, type ThemeRow } from "../lib/ipc";
 import { useT } from "../i18n";
+import { useToast } from "../lib/toast";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Spinner } from "../components/ui/Spinner";
@@ -8,6 +9,7 @@ import { THEME_BLURBS, ThemeIcon } from "../components/ThemeIcon";
 
 export default function Themes() {
   const { t } = useT();
+  const toast = useToast();
   const [themes, setThemes] = useState<ThemeRow[]>([]);
   const [feeds, setFeeds] = useState<FeedRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,6 +23,7 @@ export default function Themes() {
         setThemes(th);
         setFeeds(fe);
       })
+      .catch((e) => toast.push(errorMessage(e), "danger"))
       .finally(() => setLoading(false));
   };
 
@@ -36,8 +39,8 @@ export default function Themes() {
           setActiveThemes(new Set(themes.map((theme) => theme.id)));
         }
       })
-      .catch(() => {});
-  }, [themes]);
+      .catch((e) => toast.push(errorMessage(e), "danger"));
+  }, [themes, toast]);
 
   const toggleThemeWatch = async (themeId: string) => {
     setPrefsBusy(true);
@@ -50,9 +53,16 @@ export default function Themes() {
       );
       if (next.has(themeId)) next.delete(themeId);
       else next.add(themeId);
+      // Une liste vide signifierait "tous les thèmes" côté moteur : on refuse.
+      if (next.size === 0) {
+        toast.push(t.themes.keepOne, "warn");
+        return;
+      }
       const active_theme_ids = [...next].sort();
       await api.saveWatchPreferences({ ...prefs, active_theme_ids });
       setActiveThemes(new Set(active_theme_ids));
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
     } finally {
       setPrefsBusy(false);
     }
@@ -62,7 +72,10 @@ export default function Themes() {
     setImporting(true);
     try {
       await api.importCatalog();
+      toast.push(t.themes.importDone, "ok");
       refresh();
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
     } finally {
       setImporting(false);
     }
@@ -142,7 +155,7 @@ export default function Themes() {
                     disabled={prefsBusy}
                     onChange={() => void toggleThemeWatch(theme.id)}
                   />
-                  <span>Salon Discord + veille sur ce thème</span>
+                  <span>{t.themes.watchLabel}</span>
                 </label>
               </article>
             );

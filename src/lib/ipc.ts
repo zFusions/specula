@@ -1,5 +1,49 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+// ---- Erreurs ----
+
+const GENERIC_ERROR = "Une erreur est survenue";
+
+/** Extrait un message lisible d'une erreur Tauri (chaîne), JS ou objet. */
+export function errorMessage(e: unknown): string {
+  if (typeof e === "string") return e.trim() || GENERIC_ERROR;
+  if (e instanceof Error) return e.message || GENERIC_ERROR;
+  if (e && typeof e === "object") {
+    const m = (e as { message?: unknown }).message;
+    if (typeof m === "string" && m.trim()) return m;
+    try {
+      return JSON.stringify(e);
+    } catch {
+      return GENERIC_ERROR;
+    }
+  }
+  return GENERIC_ERROR;
+}
+
+/** invoke() avec normalisation centrale des erreurs (toujours une Error). */
+async function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  try {
+    return await tauriInvoke<T>(cmd, args);
+  } catch (e) {
+    throw new Error(errorMessage(e));
+  }
+}
+
+/** Ouvre un lien externe (http/https uniquement) dans le navigateur système. */
+export async function openExternal(url: string): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Lien invalide");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Seuls les liens http(s) peuvent être ouverts");
+  }
+  await openUrl(parsed.toString());
+}
 
 // ---- Types mirroring the engine ----
 
@@ -27,9 +71,11 @@ export interface EngineConfig {
 export interface ThemeRow {
   id: string;
   name: string;
+  description: string | null;
   keywords: string[];
   critical_keywords: string[];
   color_hex: string | null;
+  preference: string | null;
 }
 
 export interface FeedRow {
@@ -52,6 +98,8 @@ export interface FeedRow {
   themes: string[];
 }
 
+export type PingMinImportance = "off" | "high" | "critical";
+
 export interface ChannelRow {
   id: string;
   guild_id: string;
@@ -65,6 +113,8 @@ export interface ChannelRow {
   max_article_age_hours: number;
   digest_hour: number | null;
   ping_role_id: string | null;
+  ping_user_id: string | null;
+  ping_min_importance: PingMinImportance;
   enabled: boolean;
   last_digest_at: string | null;
 }
@@ -80,6 +130,7 @@ export interface DeliveryRow {
   error: string | null;
   score: number | null;
   importance: string | null;
+  feedback: string | null;
 }
 
 export interface InterestAnswer {
@@ -115,7 +166,11 @@ export interface CycleReport {
   articles_seen: number;
   articles_duplicate_url: number;
   articles_duplicate_title: number;
-  articles_filtered_irrelevant?: number;
+  articles_filtered_irrelevant: number;
+  articles_sponsored: number;
+  articles_low_value?: number;
+  articles_no_summary?: number;
+  stories_merged_into_sent?: number;
   sent: {
     channel_id: string;
     channel_name: string;
@@ -136,6 +191,14 @@ export interface DiscordStatus {
   configured: boolean;
   username: string | null;
   persisted: boolean;
+  source: "env" | "keychain" | "session" | null;
+}
+
+export interface AppInfo {
+  version: string;
+  data_dir: string;
+  db_path: string;
+  config_error: string | null;
 }
 
 export interface Guild {
@@ -164,7 +227,8 @@ export interface Role {
 export const api = {
   getConfig: () => invoke<EngineConfig>("get_config"),
   saveConfig: (cfg: EngineConfig) => invoke<void>("save_config", { cfg }),
-  appInfo: () => invoke<{ version: string; data_dir: string }>("app_info"),
+  setGuildId: (guildId: string | null) => invoke<void>("set_guild_id", { guildId }),
+  appInfo: () => invoke<AppInfo>("app_info"),
   importCatalog: () =>
     invoke<{ feeds: number; themes: number }>("import_catalog"),
   listThemes: () => invoke<ThemeRow[]>("list_themes"),
@@ -223,4 +287,8 @@ export const api = {
 
 export function onCycleFinished(cb: (report: CycleReport) => void): Promise<UnlistenFn> {
   return listen<CycleReport>("cycle-finished", (e) => cb(e.payload));
+}
+
+export function onCycleError(cb: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>("cycle-error", (e) => cb(errorMessage(e.payload)));
 }

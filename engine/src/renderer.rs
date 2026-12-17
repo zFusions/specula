@@ -42,6 +42,24 @@ pub struct RenderContext<'a> {
     pub source_count: usize,
     /// Names of the other feeds relaying this story (empty when unique).
     pub related_names: &'a [String],
+    /// Theme id, used to word the risk line ("Risque" for security themes,
+    /// "Impact" elsewhere).
+    pub theme_id: Option<&'a str>,
+    /// Verified CVE facts (CVSS, CISA KEV, EPSS) shown under the summary.
+    pub facts: Option<&'a crate::intel::ThreatFacts>,
+}
+
+impl RenderContext<'_> {
+    /// Security-flavoured wording ("Pourquoi c'est grave ?", "Risque").
+    pub fn is_security(&self) -> bool {
+        let probe = format!(
+            "{} {}",
+            self.theme_id.unwrap_or(""),
+            self.theme_name.unwrap_or("")
+        )
+        .to_lowercase();
+        probe.contains("cyber") || probe.contains("secu") || probe.contains("sécu")
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -179,7 +197,7 @@ fn build_embed(
     let color = theme_color(ctx.theme_color_hex, &scored.importance);
 
     let mut description = match digest {
-        Some(d) => digest_description(d),
+        Some(d) => digest_description(d, ctx),
         None => a.summary.as_deref().map(clean_text).unwrap_or_default(),
     };
     // Reserve room for fields/footer inside the 6000-char embed budget.
@@ -190,13 +208,24 @@ fn build_embed(
     // One footer line instead of side-by-side inline fields: inline columns
     // wrap unevenly on Discord and made embeds hard to scan. The date is
     // already shown by `timestamp`.
+    // "BleepingComputer • 🔴 Risque critique · Pertinence 82 %", Discord
+    // appends "• <date>" from `timestamp`.
+    let relevance = match digest.and_then(|d| d.relevance) {
+        // Blend the model's judgement with the rule score: neither alone.
+        Some(r) => (scored.score * 100.0 + f64::from(r)) / 2.0,
+        None => scored.score * 100.0,
+    };
     let footer_text = match ctx.template {
         Template::Compact => ctx.feed.name.clone(),
         Template::Standard | Template::Detailed => format!(
-            "{} · {} · pertinence {:.0} %",
+            "{} • {} · Pertinence {:.0} %",
             ctx.feed.name,
-            importance_label(&scored.importance),
-            scored.score * 100.0
+            risk_label(
+                &scored.importance,
+                digest.and_then(|d| d.risk.as_deref()),
+                ctx.is_security()
+            ),
+            relevance.clamp(0.0, 100.0)
         ),
     };
 
@@ -242,20 +271,69 @@ fn build_embed(
     }
 }
 
-/// Structured embed body (§4.10): summary, bullet points, "why it matters".
-fn digest_description(d: &ArticleDigest) -> String {
-    let mut out = clean_text(&d.tldr);
+/// Structured embed body: summary, "why it matters" section, verified
+/// facts line (CVE · CVSS · KEV · EPSS).
+fn digest_description(d: &ArticleDigest, ctx: &RenderContext) -> String {
+    let mut out = escape_markdown(&clean_text(&d.tldr));
     if !d.key_points.is_empty() {
-        out.push_str("\n\n");
+        out.push('\n');
         for p in &d.key_points {
-            out.push_str(&format!("• {}\n", clean_text(p)));
+            out.push_str(&format!("\n• {}", escape_markdown(&clean_text(p))));
         }
     }
-    if !d.why_it_matters.is_empty() {
+    if !d.why_it_matters.trim().is_empty() {
+        let heading = if ctx.is_security() {
+            "Pourquoi c'est grave ?"
+        } else {
+            "Pourquoi c'est important ?"
+        };
         out.push_str(&format!(
-            "\n**Pourquoi c'est important :** {}",
-            clean_text(&d.why_it_matters)
+            "\n\n**{heading}**\n{}",
+            escape_markdown(&clean_text(&d.why_it_matters))
         ));
+    }
+    if let Some(line) = ctx.facts.and_then(|f| f.embed_line()) {
+        out.push_str(&format!("\n\n{line}"));
+    }
+    out.trim().to_string()
+}
+
+/// Feed and model text must not create links, mentions or headings.
+fn escape_markdown(s: &str) -> String {
+    s.replace("@everyone", "@\u{200b}everyone")
+        .replace("@here", "@\u{200b}here")
+        .replace("](", "] (")
+}
+
+/// Copy of a sent payload with an updated "Aussi couvert par" field, used to
+/// edit the original message when another outlet covers the same story.
+pub fn payload_with_related(payload: &Value, related: &[String]) -> Value {
+    let mut out = payload.clone();
+    // Mentions are never re-sent on edit: no second ping.
+    if let Some(obj) = out.as_object_mut() {
+        obj.remove("content");
+        obj.insert("allowed_mentions".into(), json!({ "parse": [] }));
+    }
+    let Some(embed) = out
+        .get_mut("embeds")
+        .and_then(|e| e.as_array_mut())
+        .and_then(|a| a.first_mut())
+    else {
+        return out;
+    };
+    let value = truncate_chars(&short_list(related, 4), MAX_FIELD_VALUE, "…");
+    let field = json!({ "name": "Aussi couvert par", "value": value });
+    let fields = embed
+        .as_object_mut()
+        .map(|o| o.entry("fields").or_insert_with(|| json!([])));
+    if let Some(Value::Array(arr)) = fields {
+        match arr
+            .iter_mut()
+            .find(|f| f["name"].as_str() == Some("Aussi couvert par"))
+        {
+            Some(existing) => *existing = field,
+            None => arr.insert(0, field),
+        }
     }
     out
 }
@@ -284,9 +362,11 @@ pub fn build_digest_payload(
         let marker = match it.importance.as_str() {
             "critical" => "🔴 ",
             "high" => "🟠 ",
-            _ => "",
+            _ => "🟢 ",
         };
         let link_title = truncate_chars(&clean_text(&it.title), 120, "…").replace(['[', ']'], "");
+        // `<...>` keeps parentheses inside the URL from closing the link.
+        let safe_url = it.url.replace(['<', '>', ' '], "");
         let mut meta: Vec<String> = Vec::new();
         if !it.source_name.is_empty() {
             meta.push(it.source_name.clone());
@@ -294,7 +374,7 @@ pub fn build_digest_payload(
         if !it.date.is_empty() {
             meta.push(it.date.clone());
         }
-        let mut entry = format!("**{}.** {marker}[{link_title}]({})\n", i + 1, it.url);
+        let mut entry = format!("**{}.** {marker}[{link_title}](<{safe_url}>)\n", i + 1);
         if let Some(r) = it.reason.as_deref().filter(|r| !r.trim().is_empty()) {
             entry.push_str(&format!("{}\n", truncate_chars(&clean_text(r), 200, "…")));
         }
@@ -331,12 +411,19 @@ pub fn build_digest_payload(
     }
 }
 
-fn importance_label(i: &Importance) -> &'static str {
-    match i {
-        Importance::Normal => "importance normale",
-        Importance::High => "🟠 importance élevée",
-        Importance::Critical => "🔴 critique",
-    }
+/// "🔴 Risque critique", "🟠 Impact élevé", "🟢 Risque modéré"... The rule
+/// level wins; the model can only raise a normal story to "élevé" (never to
+/// critical, which needs a verified signal) or lower it to "faible".
+fn risk_label(i: &Importance, model_risk: Option<&str>, security: bool) -> String {
+    let noun = if security { "Risque" } else { "Impact" };
+    let (emoji, level) = match (i, model_risk) {
+        (Importance::Critical, _) => ("🔴", "critique"),
+        (Importance::High, _) => ("🟠", "élevé"),
+        (Importance::Normal, Some("high" | "critical")) => ("🟠", "élevé"),
+        (Importance::Normal, Some("low")) => ("🟢", "faible"),
+        (Importance::Normal, _) => ("🟢", "modéré"),
+    };
+    format!("{emoji} {noun} {level}")
 }
 
 /// "A, B, C +2" — keeps the field on one or two lines.
@@ -478,6 +565,8 @@ mod tests {
             template: Template::Standard,
             source_count: 1,
             related_names: &[],
+            theme_id: None,
+            facts: None,
         };
         let p = build_payload(&scored(Some("hello")), &ctx);
         assert!(p.allowed_mentions.parse.is_empty());
@@ -495,6 +584,8 @@ mod tests {
             template: Template::Standard,
             source_count: 1,
             related_names: &[],
+            theme_id: None,
+            facts: None,
         };
         let p = with_role_ping(build_payload(&scored(None), &ctx), "12345");
         assert_eq!(p.content.as_deref(), Some("<@&12345>"));
@@ -513,6 +604,8 @@ mod tests {
             template: Template::Standard,
             source_count: 1,
             related_names: &[],
+            theme_id: None,
+            facts: None,
         };
         let p = with_mentions(
             build_payload(&scored(None), &ctx),
@@ -554,6 +647,8 @@ mod tests {
             template: Template::Detailed,
             source_count: 3,
             related_names: &[],
+            theme_id: None,
+            facts: None,
         };
         let s = scored(Some(&"word ".repeat(2000)));
         let p = build_payload(&s, &ctx);
@@ -563,6 +658,71 @@ mod tests {
             assert!(d.chars().count() <= MAX_EMBED_DESCRIPTION);
         }
         assert!(e.fields.len() <= MAX_EMBED_FIELDS);
+    }
+
+    #[test]
+    fn digest_layout_and_footer() {
+        let facts = crate::intel::ThreatFacts {
+            cves: vec![crate::intel::CveFacts {
+                id: "cve-2026-1".into(),
+                cvss: Some(9.8),
+                kev: true,
+                kev_ransomware: false,
+                epss: None,
+            }],
+        };
+        let ctx = RenderContext {
+            feed: &feed(),
+            theme_name: Some("Cybersécurité"),
+            theme_color_hex: None,
+            template: Template::Standard,
+            source_count: 1,
+            related_names: &[],
+            theme_id: Some("cybersecurity"),
+            facts: Some(&facts),
+        };
+        let mut s = scored(None);
+        s.importance = Importance::Critical;
+        let d = ArticleDigest {
+            title: "Clear title".into(),
+            tldr: "Résumé en français.".into(),
+            why_it_matters: "Les serveurs exposés sont visés.".into(),
+            ai_generated: true,
+            ..Default::default()
+        };
+        let p = build_payload_with_digest(&s, &ctx, Some(&d));
+        let e = &p.embeds[0];
+        let desc = e.description.as_deref().unwrap();
+        assert!(desc.contains("**Pourquoi c'est grave ?**"), "{desc}");
+        assert!(desc.contains("Exploitée (CISA KEV)"));
+        let footer = &e.footer.as_ref().unwrap().text;
+        assert_eq!(footer, "Feed • 🔴 Risque critique · Pertinence 80 %");
+        assert_eq!(e.title, "Clear title");
+    }
+
+    #[test]
+    fn related_edit_keeps_payload_and_drops_ping() {
+        let v = json!({"content": "<@&1>", "embeds": [{"title": "t", "fields": []}], "allowed_mentions": {"parse": [], "roles": ["1"]}});
+        let out = payload_with_related(&v, &["A".into(), "B".into()]);
+        assert!(out.get("content").is_none());
+        assert_eq!(out["embeds"][0]["fields"][0]["value"], "A, B");
+        let again = payload_with_related(&out, &["A".into(), "B".into(), "C".into()]);
+        assert_eq!(again["embeds"][0]["fields"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn digest_links_are_bracketed() {
+        let items = vec![DigestItem {
+            title: "Title [x]".into(),
+            url: "https://ex.com/a_(b)".into(),
+            source_name: "S".into(),
+            date: "01/12".into(),
+            importance: "normal".into(),
+            reason: None,
+        }];
+        let p = build_digest_payload("Top", None, "c", &items);
+        let d = p.embeds[0].description.as_deref().unwrap();
+        assert!(d.contains("(<https://ex.com/a_(b)>)"), "{d}");
     }
 
     #[test]

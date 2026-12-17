@@ -25,12 +25,10 @@ themes:
       - "new model"
       - "nouveau modèle"
       - "intelligence artificielle"
+    # Alertes IA uniquement : une CVE générique va dans Cybersécurité.
     critical_keywords:
-      - "CVE"
-      - "zero-day"
-      - "RCE"
-      - "data breach"
-      - "exploited in the wild"
+      - "model weights leaked"
+      - "prompt injection exploited"
   - id: cybersecurity
     name: "Cybersécurité"
     description: "Failles, CVE, exploits, incidents et recherche en sécurité. Pas les opinions, le grand public ni l'actu générale."
@@ -57,10 +55,10 @@ themes:
       - "infostealer"
       - "data breach"
       - "cyberattack"
+    # Un simple numéro de CVE ne suffit plus : l'exploitation réelle est
+    # confirmée par le catalogue CISA KEV, la gravité par le score CVSS.
     critical_keywords:
       - "zero-day"
-      - "CVE"
-      - "RCE"
       - "actively exploited"
       - "exploited in the wild"
       - "critical vulnerability"
@@ -83,10 +81,8 @@ themes:
       - "programming"
       - "open source"
     critical_keywords:
-      - "CVE"
       - "security fix"
       - "breaking change"
-      - "deprecated"
   - id: open_source
     name: "Systèmes & plateformes"
     description: "Systèmes, matériel, plateformes et projets libres : releases, kernels, hardware. Pas les articles communautaires sans fait concret."
@@ -106,5 +102,3 @@ themes:
       - "release"
     critical_keywords:
       - "license change"
-      - "CVE"
-      - "security"

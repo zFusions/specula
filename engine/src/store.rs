@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::EngineResult;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 10;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE feeds (
@@ -306,6 +306,22 @@ pub struct FeedHealthSummary {
     pub disabled: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct SentStory {
+    pub delivery_id: i64,
+    pub channel_id: String,
+    pub message_id: Option<String>,
+    pub title: String,
+    pub feed_id: String,
+    pub story_keys: Vec<String>,
+    pub payload_json: Option<serde_json::Value>,
+    pub related_sources: Vec<String>,
+    pub sent_at: String,
+}
+
+/// Send attempts per (article, channel) before giving up.
+pub const MAX_DELIVERY_ATTEMPTS: i64 = 3;
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct FeedbackMetrics {
     pub total: i64,
@@ -315,6 +331,13 @@ pub struct FeedbackMetrics {
 }
 
 impl Store {
+    /// The connection lock. A panic while it was held (in the engine or a
+    /// caller) must not brick every later call until the app restarts:
+    /// SQLite transactions already roll back on drop, so the data is sound.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn open(path: &Path) -> EngineResult<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -339,7 +362,7 @@ impl Store {
     }
 
     fn migrate(&self) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
@@ -353,68 +376,38 @@ impl Store {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        if current < 1 {
-            conn.execute_batch(MIGRATION_V1)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![1, now_rfc3339()],
-            )?;
+        if current > SCHEMA_VERSION {
+            return Err(crate::error::EngineError::Config(format!(
+                "base créée par une version plus récente de Specula (schéma {current} > {SCHEMA_VERSION})"
+            )));
         }
-        if current < 2 {
-            conn.execute_batch(MIGRATION_V2)?;
-            conn.execute(
+        let migrations: [&str; 10] = [
+            MIGRATION_V1,
+            MIGRATION_V2,
+            MIGRATION_V3,
+            MIGRATION_V4,
+            MIGRATION_V5,
+            MIGRATION_V6,
+            MIGRATION_V7,
+            MIGRATION_V8,
+            MIGRATION_V9,
+            MIGRATION_V10,
+        ];
+        for (idx, sql) in migrations.iter().enumerate() {
+            let version = idx as i64 + 1;
+            if current >= version {
+                continue;
+            }
+            // One transaction per migration: a crash between the DDL and the
+            // version row can no longer leave a half-applied, non-idempotent
+            // ALTER TABLE that blocks every later start.
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![2, now_rfc3339()],
+                params![version, now_rfc3339()],
             )?;
-        }
-        if current < 3 {
-            conn.execute_batch(MIGRATION_V3)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![3, now_rfc3339()],
-            )?;
-        }
-        if current < 4 {
-            conn.execute_batch(MIGRATION_V4)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![4, now_rfc3339()],
-            )?;
-        }
-        if current < 5 {
-            conn.execute_batch(MIGRATION_V5)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![5, now_rfc3339()],
-            )?;
-        }
-        if current < 6 {
-            conn.execute_batch(MIGRATION_V6)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![6, now_rfc3339()],
-            )?;
-        }
-        if current < 7 {
-            conn.execute_batch(MIGRATION_V7)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![7, now_rfc3339()],
-            )?;
-        }
-        if current < 8 {
-            conn.execute_batch(MIGRATION_V8)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![8, now_rfc3339()],
-            )?;
-        }
-        if current < 9 {
-            conn.execute_batch(MIGRATION_V9)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![9, now_rfc3339()],
-            )?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -423,7 +416,7 @@ impl Store {
 
     /// Insert or update a feed and replace its theme links.
     pub fn upsert_feed(&self, feed: &crate::catalog::FeedDef) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO feeds (id, name, site_url, feed_url, language, source_type,
                 trust_level, avg_publish_frequency_hours, status, enabled,
@@ -463,7 +456,7 @@ impl Store {
     /// Disables catalog feeds whose id is not in `keep` (feeds dropped from
     /// the catalog). User-imported feeds (`import-` ids) are never touched.
     pub fn disable_catalog_feeds_except(&self, keep: &[&str]) -> EngineResult<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt =
             conn.prepare("SELECT id FROM feeds WHERE enabled = 1 AND id NOT LIKE 'import-%'")?;
         let ids: Vec<String> = stmt
@@ -480,7 +473,7 @@ impl Store {
     /// Adds a user-imported feed only when its canonical feed URL is new.
     /// Unlike catalog updates this intentionally never overwrites existing data.
     pub fn insert_imported_feed(&self, feed: &crate::catalog::FeedDef) -> EngineResult<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let existing: Option<String> = conn
             .query_row(
                 "SELECT id FROM feeds WHERE feed_url = ?1",
@@ -519,7 +512,7 @@ impl Store {
 
     /// Feeds ready to fetch: enabled, not dead, backoff elapsed.
     pub fn eligible_feeds(&self) -> EngineResult<Vec<FeedRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let now = now_rfc3339();
         let mut stmt = conn.prepare(
             "SELECT f.id, f.name, f.site_url, f.feed_url, f.language, f.source_type,
@@ -541,7 +534,7 @@ impl Store {
     }
 
     pub fn all_feeds(&self) -> EngineResult<Vec<FeedRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT id, name, site_url, feed_url, language, source_type, trust_level,
                     status, enabled, consecutive_failures, next_fetch_at, etag,
@@ -561,7 +554,7 @@ impl Store {
     /// Snapshot of the operational state used by the dashboard. No health
     /// probe is made here; it reflects the last local fetch cycle only.
     pub fn feed_health_summary(&self) -> EngineResult<FeedHealthSummary> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.query_row(
             "SELECT COUNT(*),
                     COALESCE(SUM(status = 'active'), 0),
@@ -604,7 +597,7 @@ impl Store {
         last_modified: Option<&str>,
         not_modified: bool,
     ) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let now = now_rfc3339();
         conn.execute(
             "UPDATE feeds SET
@@ -625,7 +618,7 @@ impl Store {
     /// Exponential backoff on failure: 5min * 2^(failures-1), capped at 6h.
     /// degraded at 3 consecutive failures, dead at 10.
     pub fn mark_feed_failure(&self, id: &str, error: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         // last_fetched_at is only set on success: it drives the first-fetch
         // anti-flood policy and must reflect a real content fetch.
         conn.execute(
@@ -661,7 +654,7 @@ impl Store {
 
     /// Returns true if this canonical URL was never seen. Records the hash.
     pub fn check_and_record_url(&self, url_hash: &str, _canonical_url: &str) -> EngineResult<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let exists: Option<String> = conn
             .query_row(
                 "SELECT url_hash FROM dedup_hashes WHERE url_hash = ?1",
@@ -679,9 +672,22 @@ impl Store {
         Ok(true)
     }
 
+    /// Read-only twin of [`check_and_record_url`] for previews.
+    pub fn is_url_seen(&self, url_hash: &str) -> EngineResult<bool> {
+        let conn = self.lock();
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT url_hash FROM dedup_hashes WHERE url_hash = ?1",
+                params![url_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
     /// Record a seen article (after check_and_record_url returned true).
     pub fn record_seen_article(&self, article: &SeenArticle<'_>) -> EngineResult<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO seen_articles
                 (url_hash, canonical_url, title, title_norm, feed_id, first_seen_at, score, importance)
@@ -709,7 +715,7 @@ impl Store {
         since_rfc3339: &str,
         limit: usize,
     ) -> EngineResult<Vec<(String, String)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT d.article_title, COALESCE(s.feed_id, '')
              FROM deliveries d LEFT JOIN seen_articles s ON s.url_hash = d.url_hash
@@ -740,27 +746,135 @@ impl Store {
         score: Option<f64>,
         importance: Option<&str>,
     ) -> EngineResult<Option<i64>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         match conn.execute(
             "INSERT INTO deliveries
-                (url_hash, channel_id, article_title, article_url, sent_at, status, score, importance)
-             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)",
+                (url_hash, channel_id, article_title, article_url, sent_at, status, score, importance, attempts)
+             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,1)",
             params![url_hash, channel_id, title, url, now_rfc3339(), score, importance],
         ) {
             Ok(_) => Ok(Some(conn.last_insert_rowid())),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                Ok(None)
+                // A transient failure (network, 5xx, rate limit) is retried a
+                // few times. "interrupted" rows are never retried: the message
+                // may have reached Discord before the crash.
+                let retried = conn.execute(
+                    "UPDATE deliveries SET status='pending', attempts=attempts+1,
+                            sent_at=?3, error=NULL
+                     WHERE url_hash=?1 AND channel_id=?2 AND status='failed'
+                       AND COALESCE(error,'') != 'interrupted'
+                       AND NOT (COALESCE(error,'') LIKE 'Discord API error 4%'
+                                AND COALESCE(error,'') NOT LIKE 'Discord API error 429%')
+                       AND attempts < ?4",
+                    params![url_hash, channel_id, now_rfc3339(), MAX_DELIVERY_ATTEMPTS],
+                )?;
+                if retried == 0 {
+                    return Ok(None);
+                }
+                let id: i64 = conn.query_row(
+                    "SELECT id FROM deliveries WHERE url_hash=?1 AND channel_id=?2",
+                    params![url_hash, channel_id],
+                    |r| r.get(0),
+                )?;
+                Ok(Some(id))
             }
             Err(e) => Err(e.into()),
         }
     }
 
+    /// Story memory attached to a delivery: merge keys, sent payload,
+    /// representative feed. Used to fold later sources into the same message.
+    pub fn delivery_set_story(
+        &self,
+        id: i64,
+        story_keys: &[String],
+        payload_json: &serde_json::Value,
+        source_feed_id: &str,
+        related_sources: &[String],
+    ) -> EngineResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE deliveries SET story_keys=?2, payload_json=?3, source_feed_id=?4,
+                    related_sources=?5 WHERE id=?1",
+            params![
+                id,
+                serde_json::to_string(story_keys)?,
+                payload_json.to_string(),
+                source_feed_id,
+                serde_json::to_string(related_sources)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Sent stories of the window, newest first, for cross-cycle merging.
+    pub fn recent_sent_stories(
+        &self,
+        since_rfc3339: &str,
+        limit: usize,
+    ) -> EngineResult<Vec<SentStory>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT d.id, d.channel_id, d.message_id, d.article_title,
+                    COALESCE(d.source_feed_id, s.feed_id, ''), d.story_keys,
+                    d.payload_json, d.related_sources, d.sent_at
+             FROM deliveries d LEFT JOIN seen_articles s ON s.url_hash = d.url_hash
+             WHERE d.status = 'sent' AND COALESCE(d.importance, '') != 'digest'
+               AND d.sent_at >= ?1
+             ORDER BY d.sent_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since_rfc3339, limit as i64], |r| {
+            let keys: Option<String> = r.get(5)?;
+            let payload: Option<String> = r.get(6)?;
+            let related: Option<String> = r.get(7)?;
+            Ok(SentStory {
+                delivery_id: r.get(0)?,
+                channel_id: r.get(1)?,
+                message_id: r.get(2)?,
+                title: r.get(3)?,
+                feed_id: r.get(4)?,
+                story_keys: keys
+                    .and_then(|k| serde_json::from_str(&k).ok())
+                    .unwrap_or_default(),
+                payload_json: payload.and_then(|p| serde_json::from_str(&p).ok()),
+                related_sources: related
+                    .and_then(|k| serde_json::from_str(&k).ok())
+                    .unwrap_or_default(),
+                sent_at: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// After a Discord message edit: remember the new payload and sources.
+    pub fn delivery_update_related(
+        &self,
+        id: i64,
+        payload_json: &serde_json::Value,
+        related_sources: &[String],
+    ) -> EngineResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE deliveries SET payload_json=?2, related_sources=?3 WHERE id=?1",
+            params![
+                id,
+                payload_json.to_string(),
+                serde_json::to_string(related_sources)?
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Attach the one-line "why it matters" to a pending/sent delivery so the
     /// weekly digest can reuse it without a second LLM pass.
     pub fn delivery_set_note(&self, id: i64, note: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE deliveries SET digest_note=?2 WHERE id=?1",
             params![id, note.chars().take(300).collect::<String>()],
@@ -769,7 +883,7 @@ impl Store {
     }
 
     pub fn delivery_confirm(&self, id: i64, message_id: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE deliveries SET status='sent', message_id=?2, sent_at=?3 WHERE id=?1",
             params![id, message_id, now_rfc3339()],
@@ -778,7 +892,7 @@ impl Store {
     }
 
     pub fn delivery_fail(&self, id: i64, error: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE deliveries SET status='failed', error=?2 WHERE id=?1",
             params![id, error],
@@ -789,7 +903,7 @@ impl Store {
     /// At-most-once semantics: pending deliveries left by a crash are marked
     /// failed('interrupted') and never retried.
     pub fn mark_interrupted_deliveries(&self) -> EngineResult<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let n = conn.execute(
             "UPDATE deliveries SET status='failed', error='interrupted'
              WHERE status='pending'",
@@ -803,7 +917,7 @@ impl Store {
         channel_id: &str,
         limit: usize,
     ) -> EngineResult<Vec<DeliveryRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT d.id, d.channel_id, d.article_title, d.article_url, d.message_id, d.sent_at,
                     d.status, d.error, d.score, d.importance, f.feedback
@@ -843,7 +957,7 @@ impl Store {
         critical_keywords: &[String],
         color_hex: Option<&str>,
     ) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO themes (id, name, description, keywords, critical_keywords, color_hex, created_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7)
@@ -866,7 +980,7 @@ impl Store {
     }
 
     pub fn themes(&self) -> EngineResult<Vec<ThemeRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT t.id, t.name, t.description, t.keywords, t.critical_keywords, t.color_hex, p.preference
              FROM themes t LEFT JOIN theme_preferences p ON p.theme_id=t.id ORDER BY t.name",
@@ -892,7 +1006,7 @@ impl Store {
     // ---------- channels ----------
 
     pub fn upsert_channel(&self, c: &ChannelRow) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO channels
                 (id, guild_id, name, theme_id, category_id, mode, template, min_score,
@@ -933,7 +1047,7 @@ impl Store {
     }
 
     pub fn channels(&self, enabled_only: bool) -> EngineResult<Vec<ChannelRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let cols = "id, guild_id, name, theme_id, category_id, mode, template, min_score,
                     max_articles_per_cycle, max_article_age_hours, digest_hour,
                     ping_role_id, ping_user_id, ping_min_importance, enabled, last_digest_at";
@@ -979,7 +1093,7 @@ impl Store {
     // ---------- scheduler state ----------
 
     pub fn state_get(&self, key: &str) -> EngineResult<Option<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.query_row(
             "SELECT value FROM scheduler_state WHERE key = ?1",
             params![key],
@@ -990,7 +1104,7 @@ impl Store {
     }
 
     pub fn state_set(&self, key: &str, value: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO scheduler_state (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1007,7 +1121,7 @@ impl Store {
         since_rfc3339: &str,
         limit: i64,
     ) -> EngineResult<Vec<RecentArticle>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT s.title, s.canonical_url, COALESCE(f.name, ''), s.first_seen_at,
                     s.score, s.importance, NULL
@@ -1048,7 +1162,7 @@ impl Store {
         since_rfc3339: &str,
         limit: i64,
     ) -> EngineResult<Vec<RecentArticle>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT s.title, s.canonical_url, COALESCE(f.name, ''), s.first_seen_at,
                     MAX(d.score),
@@ -1089,7 +1203,7 @@ impl Store {
 
     /// Latest deliveries across all channels — powers the UI history screen.
     pub fn recent_deliveries(&self, limit: i64) -> EngineResult<Vec<DeliveryRow>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT d.id, d.channel_id, d.article_title, d.article_url, d.message_id, d.sent_at,
                     d.status, d.error, d.score, d.importance, f.feedback
@@ -1119,7 +1233,7 @@ impl Store {
     }
 
     pub fn set_theme_preference(&self, theme_id: &str, preference: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         if preference == "like" || preference == "pass" {
             conn.execute(
                 "INSERT INTO theme_preferences(theme_id, preference, updated_at) VALUES (?1,?2,?3)
@@ -1149,7 +1263,7 @@ impl Store {
                 "Invalid interest profile".into(),
             ));
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM interest_answers", [])?;
         for answer in answers {
@@ -1170,7 +1284,7 @@ impl Store {
     }
 
     pub fn interest_answers(&self) -> EngineResult<Vec<InterestAnswer>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT question_id, theme_id, keywords, rating FROM interest_answers ORDER BY question_id",
         )?;
@@ -1236,7 +1350,7 @@ impl Store {
 
         let profile = serde_json::to_string(preferences)
             .map_err(|error| crate::error::EngineError::Other(error.to_string()))?;
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         let tx = conn.transaction()?;
         let current: Option<String> = tx
             .query_row(
@@ -1265,7 +1379,7 @@ impl Store {
     }
 
     pub fn watch_preferences(&self) -> EngineResult<WatchPreferences> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let profile: Option<String> = conn
             .query_row(
                 "SELECT profile FROM watch_preferences WHERE id=1",
@@ -1292,7 +1406,7 @@ impl Store {
     }
 
     pub fn profile_revisions(&self) -> EngineResult<Vec<ProfileRevision>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut statement =
             conn.prepare("SELECT id, created_at FROM profile_revisions ORDER BY id DESC LIMIT 12")?;
         let rows = statement.query_map([], |row| {
@@ -1305,7 +1419,7 @@ impl Store {
     }
 
     pub fn restore_profile_revision(&self, id: i64) -> EngineResult<WatchPreferences> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let profile: String = conn.query_row(
             "SELECT profile FROM profile_revisions WHERE id=?1",
             params![id],
@@ -1417,7 +1531,7 @@ impl Store {
 
     pub fn set_article_feedback(&self, article_url: &str, feedback: &str) -> EngineResult<()> {
         let url_hash = crate::dedup::url_hash(&crate::dedup::canonicalize_url(article_url));
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         if feedback == "useful" || feedback == "noise" || feedback == "follow" {
             conn.execute(
                 "INSERT INTO article_feedback(url_hash, feedback, updated_at) VALUES (?1,?2,?3)
@@ -1445,7 +1559,7 @@ impl Store {
     ) -> EngineResult<()> {
         let feedback = feedback.filter(|f| matches!(*f, "useful" | "noise" | "follow"));
         let url_hash = crate::dedup::url_hash(&crate::dedup::canonicalize_url(article_url));
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO article_feedback(url_hash, feedback, comment, updated_at)
              VALUES (?1, COALESCE(?2, 'noise'), ?3, ?4)
@@ -1461,7 +1575,7 @@ impl Store {
     /// Recent reader comments attached to deliveries, newest first — fed to
     /// the LLM relevance judge so it learns what the reader dislikes.
     pub fn recent_feedback_notes(&self, limit: usize) -> EngineResult<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT d.article_title, af.comment
              FROM article_feedback af
@@ -1484,7 +1598,7 @@ impl Store {
     }
 
     pub fn feedback_metrics(&self) -> EngineResult<FeedbackMetrics> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.query_row(
             "SELECT COUNT(*), SUM(feedback='useful'), SUM(feedback='noise'), SUM(feedback='follow') FROM article_feedback",
             [], |r| Ok(FeedbackMetrics { total: r.get::<_, i64>(0)?, useful: r.get::<_, Option<i64>>(1)?.unwrap_or(0), noise: r.get::<_, Option<i64>>(2)?.unwrap_or(0), follow: r.get::<_, Option<i64>>(3)?.unwrap_or(0) }),
@@ -1493,7 +1607,7 @@ impl Store {
 
     /// Small, bounded per-theme learning signal based on explicit article ratings.
     pub fn theme_feedback_deltas(&self) -> EngineResult<std::collections::HashMap<String, f64>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT ft.theme_id,
                     MAX(-0.10, MIN(0.10,
@@ -1516,7 +1630,7 @@ impl Store {
 
     /// Enable/disable a catalog feed locally.
     pub fn set_feed_enabled(&self, id: &str, enabled: bool) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE feeds SET enabled = ?2 WHERE id = ?1",
             params![id, enabled as i64],
@@ -1526,7 +1640,7 @@ impl Store {
 
     /// Remove a channel configuration entirely.
     pub fn delete_channel(&self, id: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute("DELETE FROM channels WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1535,7 +1649,7 @@ impl Store {
     /// before upserting: a Discord channel recreated under a new id would
     /// otherwise violate UNIQUE(guild_id, name).
     pub fn delete_channel_named(&self, guild_id: &str, name: &str) -> EngineResult<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "DELETE FROM channels WHERE guild_id = ?1 AND name = ?2",
             params![guild_id, name],
@@ -1548,7 +1662,7 @@ impl Store {
     /// Retention policy: deliveries and seen_articles older than `days` are
     /// purged. dedup_hashes survive → dedup never breaks.
     pub fn purge_older_than(&self, days: i64) -> EngineResult<(usize, usize)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let cutoff = OffsetDateTimePlus::from_now_secs(-days * 86400);
         let n_del = conn.execute("DELETE FROM deliveries WHERE sent_at < ?1", params![cutoff])?;
         let n_seen = conn.execute(
@@ -1601,6 +1715,17 @@ ALTER TABLE article_feedback ADD COLUMN comment TEXT;
 
 const MIGRATION_V9: &str = r#"
 ALTER TABLE deliveries ADD COLUMN digest_note TEXT;
+"#;
+
+/// Story memory for cross-cycle merging (CVE ids, named products), the sent
+/// payload so a later source can be appended by editing the Discord message,
+/// and a retry counter for transient send failures.
+const MIGRATION_V10: &str = r#"
+ALTER TABLE deliveries ADD COLUMN story_keys TEXT;
+ALTER TABLE deliveries ADD COLUMN payload_json TEXT;
+ALTER TABLE deliveries ADD COLUMN related_sources TEXT;
+ALTER TABLE deliveries ADD COLUMN source_feed_id TEXT;
+ALTER TABLE deliveries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 "#;
 
 fn render_keywords_markdown(answers: &[InterestAnswer], preferences: &WatchPreferences) -> String {

@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 
-export type Lang = "fr" | "en";
+/** Interface en français uniquement (pas de sélecteur de langue UI). */
+export type Lang = "fr";
 
 const dict = {
   fr: {
@@ -42,6 +43,26 @@ const dict = {
       noRecent: "Aucun envoi récent.",
       emptyReport:
         "Lance un cycle : envois, échecs et doublons s’affichent ici.",
+      badgeFetched: "flux lus",
+      badgeNotModified: "inchangés (304)",
+      badgeSent: "envoyés",
+      badgePreview: "en aperçu",
+      previewDone: "Aperçu : {n} articles analysés, {p} messages prêts (rien n'a été envoyé)",
+      cycleDone: "Cycle terminé - {sent} envoi(s)",
+      cycleDoneFailures: "Cycle terminé - {sent} envoi(s), {fail} flux en échec",
+      schedulerError: "Impossible de modifier le planificateur",
+    },
+    status: {
+      sent: "envoyé",
+      failed: "échec",
+      pending: "en attente",
+    },
+    importance: {
+      critical: "critique",
+      high: "haute",
+      medium: "moyenne",
+      normal: "normale",
+      low: "faible",
     },
     feedsFilter: {
       all: "Tous",
@@ -61,6 +82,7 @@ const dict = {
       none: "aucun",
       yes: "oui",
       no: "non",
+      openLinkError: "Impossible d'ouvrir le lien",
     },
     onboarding: {
       title: "Bienvenue sur Specula",
@@ -71,7 +93,7 @@ const dict = {
       start: "Commencer",
       skip: "Passer pour l'instant",
       loadError: "Impossible de charger ton profil existant.",
-      saveError: "Enregistrement impossible — réessaie.",
+      saveError: "Enregistrement impossible, réessaie.",
       close: "Fermer",
       introNote: "Profil local",
       introTitle: "Construis ta veille en quelques minutes",
@@ -180,7 +202,10 @@ const dict = {
       help:
         "Un thème, ce n’est pas une source web : c’est le filtre et la destination. Les articles viennent des flux RSS listés dans Flux ; Specula les classe par thème, puis publie dans le salon lié.",
       feedsCount: "flux RSS",
-      noThemes: "Aucun thème — importez le catalogue.",
+      noThemes: "Aucun thème - importez le catalogue.",
+      keepOne: "Garde au moins un thème",
+      watchLabel: "Salon Discord + veille sur ce thème",
+      importDone: "Catalogue importé",
       importCatalog: "Importer le catalogue",
     },
     feeds: {
@@ -213,6 +238,11 @@ const dict = {
       provisioned: "Salons créés",
       roles: "Rôles (pour les pings)",
       noToken: "Ajoutez d'abord un token de bot.",
+      envToken:
+        "Token fourni par la variable d'environnement SPECULA_DISCORD_TOKEN : il ne peut être ni remplacé ni effacé depuis l'application.",
+      cleared: "Token oublié",
+      guildSaveError: "Serveur choisi, mais impossible de le mémoriser",
+      textChannelsCount: "{c} salons texte · {r} rôles",
     },
     channels: {
       title: "Salons",
@@ -235,6 +265,21 @@ const dict = {
       templateDetailed: "Détaillé",
       allThemes: "Tous les thèmes",
       lastDigest: "Dernier récap",
+      discordChannel: "Salon Discord",
+      selectChannel: "Choisir un salon texte",
+      needGuild: "Choisis d'abord un serveur dans la section Discord ci-dessus.",
+      channelRequired: "Choisis un salon Discord existant avant d'enregistrer.",
+      pingUser: "Utilisateur à mentionner (ID Discord)",
+      pingUserPlaceholder: "17 à 20 chiffres",
+      pingUserInvalid: "ID utilisateur invalide : 17 à 20 chiffres attendus.",
+      pingMin: "Seuil de mention",
+      pingOff: "Jamais",
+      pingHigh: "Importance haute et critique",
+      pingCritical: "Critique uniquement",
+      confirmDelete:
+        "Retirer le salon « {name} » de Specula ? Le salon Discord lui-même n'est pas supprimé.",
+      saved: "Salon enregistré",
+      deleted: "Salon retiré",
     },
     history: {
       title: "Historique",
@@ -269,285 +314,48 @@ const dict = {
       autostart: "Lancer au démarrage",
       exportDiag: "Exporter le diagnostic",
       imported: "Catalogue importé",
+      configError: "Configuration illisible",
+      saved: "Enregistré",
+      diagHint: "Fichier local pour le dépannage (secrets masqués)",
+      diagExport: "Exporter",
+      diagExported: "Diagnostic exporté",
+      loadError: "Impossible de charger les réglages",
+      retry: "Réessayer",
     },
     errors: {
       generic: "Une erreur est survenue",
-    },
-  },
-  en: {
-    appName: "Specula",
-    tagline: "Your watch, your Discord",
-    navigation: "Navigation",
-    nav: {
-      overview: "Overview",
-      themes: "Themes",
-      discord: "Discord & channels",
-      history: "History",
-      profile: "Profile",
-      settings: "Settings",
-      feeds: "Feeds",
-      overviewShort: "Over",
-      themesShort: "Theme",
-      discordShort: "Disc",
-      channelsShort: "Chan",
-      historyShort: "Hist",
-      profileShort: "Prof",
-      settingsShort: "Set",
-      feedsShort: "Feed",
-    },
-    overview: {
-      title: "Overview",
-      runCycle: "Run a cycle",
-      dryRun: "Preview (no send)",
-      cycleRunning: "Cycle running…",
-      lastCycle: "Last cycle",
-      never: "never",
-      scheduler: "Scheduler",
-      feedsOk: "feeds ok",
-      articlesSeen: "articles seen",
-      sent: "sent",
-      failed: "failed",
-      report: "Cycle report",
-      health: "System status",
-      recent: "Recent posts",
-      noRecent: "No recent deliveries.",
-      emptyReport: "Run a cycle to see sends, failures, and duplicates here.",
-    },
-    feedsFilter: {
-      all: "All",
-      errors: "Errors",
-      disabled: "Disabled",
-    },
-    common: {
-      save: "Save",
-      cancel: "Cancel",
-      delete: "Delete",
-      edit: "Edit",
-      add: "Add",
-      enabled: "Enabled",
-      disabled: "Disabled",
-      loading: "Loading…",
-      error: "Error",
-      none: "none",
-      yes: "yes",
-      no: "no",
-    },
-    onboarding: {
-      title: "Welcome to Specula",
-      step1: "Specula watches RSS feeds for your themes and posts the best finds to your Discord channels — locally, no cloud.",
-      step2: "Pick your themes to get started.",
-      step3: "Connect your Discord bot to create channels automatically.",
-      start: "Get started",
-      skip: "Skip for now",
-      loadError: "Could not load your existing profile.",
-      saveError: "Could not save — try again.",
-      close: "Close",
-      introNote: "Local profile",
-      introTitle: "Shape your watch in a few minutes",
-      introBody:
-        "Short questions help Specula rank articles and tune Discord digests. Everything stays on this PC.",
-      editing: "You can change this anytime in Profile.",
-      beginProfile: "Start my profile",
-      testFill: "Fill (dev) and test AI",
-      topicListLabel: "Topics we cover",
-      topicGroups: [
-        { title: "Cybersecurity", examples: "CVE, ransomware, threat research, privacy" },
-        { title: "AI & software", examples: "Agents, benchmarks, frameworks, open source" },
-        { title: "Systems", examples: "Cloud, hardware, web platform, outages" },
-      ],
-      progress: "Question",
-      progressOf: "of",
-      categories: {
-        cybersecurity: "Cybersecurity",
-        software: "Software",
-        ai: "Artificial intelligence",
-        systems: "Systems & infra",
-      },
-      questions: [
-        "CVE alerts and actively exploited critical vulnerabilities",
-        "Cloud platform, OS and infrastructure updates",
-        "AI agents, agent frameworks and tool use",
-        "Programming language and runtime releases",
-        "Privacy, data leaks and surveillance",
-        "Major open source project releases",
-        "Semiconductors, GPUs and hardware architecture",
-        "Ransomware, cyberattacks and major incidents",
-        "Framework and library updates",
-        "Model benchmarks, latency and inference performance",
-        "Browser engines, web standards and databases",
-        "AI research papers and academic advances",
-        "Software architecture, reliability and quality",
-        "Product launches and tech industry M&A",
-        "Security research, exploits and threat intel",
-        "Cloud, network and infrastructure outages",
-      ],
-      questionHint: "0 = not for me · 3 = love it",
-      levels: ["Not for me", "A little", "Yes", "Love it"],
-      back: "Back",
-      continue: "Continue",
-      complete: "Next step",
-      profileProgress: "Profile",
-      profileStepOne: "Priorities",
-      profileStepTwo: "Keywords",
-      focusTitle: "What articles do you want first?",
-      focusHint: "Pick up to three axes (optional).",
-      focusOptions: [
-        { id: "incidents", title: "Incidents", detail: "Vulns, attacks, urgent news" },
-        { id: "releases", title: "Releases", detail: "Versions, launches, changelogs" },
-        { id: "research", title: "Research", detail: "Analysis, papers, deep dives" },
-        { id: "guides", title: "Guides", detail: "How-tos, best practices" },
-        { id: "industry", title: "Industry", detail: "Market, vendors, strategy" },
-      ],
-      volumeTitle: "Watch volume",
-      volumeOptions: [
-        { id: "essential", title: "Essential", detail: "Fewer posts, stricter bar" },
-        { id: "balanced", title: "Balanced", detail: "Recommended" },
-        { id: "complete", title: "Complete", detail: "Broader, more noise possible" },
-      ],
-      keywordsTitle: "Tune with your words",
-      keywordsHint: "Optional — strengthens filtering and digests.",
-      keywordsLabel: "Keywords to follow",
-      keywordsPlaceholder: "kubernetes, AI agent, CVE, benchmark…",
-      excludedLabel: "Keywords to avoid",
-      excludedPlaceholder: "crypto, gaming, marketing…",
-      notesLabel: "Free context",
-      notesPlaceholder: "What you like, what you skip, your role…",
-      keywordsPrivacy: "Nothing leaves this PC. Skip personal data.",
-      finishProfile: "Save profile",
-      personalizingTitle: "Specula is tuning your watch",
-      personalizingStages: [
-        "Loading catalog",
-        "Reading your answers",
-        "Building signals",
-        "Saving locally",
-      ],
-      readyTitle: "Profile saved",
-      readyBody: "Connect Discord or run a cycle from Overview.",
-      enterApp: "Open Specula",
-    },
-    profile: {
-      title: "My watch profile",
-      subtitle: "Interests, keywords and locally generated documents.",
-      redo: "Redo questionnaire",
-      history: "Revision history",
-      historyHint: "Last three versions stored on this PC.",
-      emptyHistory: "No revisions yet.",
-      restore: "Restore",
-    },
-    themes: {
-      title: "Themes",
-      subtitle: "Watch categories (cyber, AI, dev…). Each theme maps to a Discord channel.",
-      help:
-        "A theme is not a website: it is the filter and the destination. Articles come from RSS feeds in Feeds; Specula classifies them and posts to the linked channel.",
-      feedsCount: "RSS feeds",
-      noThemes: "No themes — import the catalog.",
-      importCatalog: "Import catalog",
-    },
-    feeds: {
-      title: "Feeds",
-      subtitle: "RSS sources (blogs, advisories, media). Each feed is tagged with one or more themes.",
-      help:
-        "Little to configure here: turn sources on or off. The theme says which Discord channel an article can land in.",
-      sourceColumn: "Source",
-      themesColumn: "Theme(s)",
-      status: "Status",
-      lastFetch: "Last fetch",
-      error: "Error",
-      trust: "Trust",
-    },
-    discord: {
-      title: "Discord",
-      subtitle: "Bot token + servers. The token lives in the OS keychain, never on disk.",
-      tokenLabel: "Bot token",
-      tokenPlaceholder: "Paste the bot token…",
-      validate: "Validate & save",
-      clear: "Forget token",
-      connectedAs: "Connected as",
-      sessionOnly: "stored for this session only (OS keychain unavailable)",
-      persisted: "stored in the OS keychain",
-      guild: "Server",
-      selectGuild: "Choose a server",
-      provision: "Create Specula channels",
-      provisioned: "Channels created",
-      roles: "Roles (for pings)",
-      noToken: "Add a bot token first.",
-    },
-    channels: {
-      title: "Channels",
-      subtitle: "One channel = one stream of posts for a theme.",
-      new: "New channel",
-      name: "Name",
-      theme: "Theme",
-      mode: "Mode",
-      template: "Template",
-      minScore: "Min score",
-      maxPerCycle: "Max/cycle",
-      maxAge: "Max age (h)",
-      digestHour: "Digest hour (0-23)",
-      pingRole: "Ping role (critical)",
-      modeRealtime: "Realtime",
-      modeDaily: "Daily digest",
-      modeWeekly: "Weekly digest",
-      templateCompact: "Compact",
-      templateStandard: "Standard",
-      templateDetailed: "Detailed",
-      allThemes: "All themes",
-      lastDigest: "Last digest",
-    },
-    history: {
-      title: "History",
-      subtitle: "Latest Discord deliveries.",
-      when: "When",
-      article: "Article",
-      channel: "Channel",
-      status: "Status",
-      score: "Score",
-      empty: "No deliveries yet.",
-    },
-    settings: {
-      title: "Settings",
-      subtitle: "Engine, local AI, app.",
-      sectionEngine: "Engine",
-      interval: "Cycle interval (min)",
-      retention: "Retention (days)",
-      maxAge: "Max article age (h)",
-      sendBackfill: "Send backlog on first fetch",
-      sectionAi: "Local AI (Ollama)",
-      ollamaEnabled: "Enable local AI digest",
-      ollamaModel: "Model",
-      ollamaUrl: "Ollama URL",
-      language: "Content language",
-      ollamaModelFixed: "fixed model, lightest fit for Specula",
-      ollamaHint:
-        "Install with: ollama pull qwen3:0.6b. Specula always uses this model.",
-      ollamaOffline: "Ollama unreachable — extractive digests instead",
-      sectionApp: "Application",
-      schedulerEnabled: "Scheduler active",
-      autostart: "Launch at startup",
-      exportDiag: "Export diagnostics",
-      imported: "Catalog imported",
-    },
-    errors: {
-      generic: "Something went wrong",
     },
   },
 } as const;
 
 export type Dict = (typeof dict)["fr"];
 
-const LangContext = createContext<{ lang: Lang; t: Dict; setLang: (l: Lang) => void }>({
+const LangContext = createContext<{ lang: Lang; t: Dict }>({
   lang: "fr",
   t: dict.fr,
-  setLang: () => {},
 });
 
 export function LangProvider({ children }: { children: ReactNode }) {
-  // Language choice is persisted via engine config; the UI defaults to French.
-  const lang: Lang = "fr";
-  const value = { lang, t: dict[lang], setLang: () => {} };
-  return <LangContext.Provider value={value}>{children}</LangContext.Provider>;
+  return <LangContext.Provider value={{ lang: "fr", t: dict.fr }}>{children}</LangContext.Provider>;
 }
 
 export function useT() {
   return useContext(LangContext);
+}
+
+/** Remplace les marqueurs `{cle}` d'un libellé. */
+export function fmt(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (m, k: string) =>
+    k in values ? String(values[k]) : m
+  );
+}
+
+/** Libellé FR d'un statut d'envoi (sent, failed, pending), sinon brut. */
+export function statusLabel(t: Dict, status: string): string {
+  return (t.status as Record<string, string>)[status] ?? status;
+}
+
+/** Libellé FR d'un niveau d'importance, sinon brut. */
+export function importanceLabel(t: Dict, importance: string): string {
+  return (t.importance as Record<string, string>)[importance] ?? importance;
 }

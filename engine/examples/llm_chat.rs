@@ -1,13 +1,14 @@
-use specula_engine::ollama::{OllamaClient, OllamaConfig};
+use specula_engine::ollama::{LlmApi, OllamaClient, OllamaConfig};
 use specula_engine::store::{InterestAnswer, ProfileDocuments, Store, WatchPreferences};
 use std::path::PathBuf;
 use std::time::Instant;
 
 fn main() {
-    let dir = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Users\zFusions\AppData\Roaming\Specula"));
+    // Usage: cargo run --example llm_chat -- <data dir containing specula.db>
+    let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: llm_chat <data dir>");
+        std::process::exit(2);
+    };
 
     let db = dir.join("specula.db");
     let store = Store::open(&db).expect("open db");
@@ -61,6 +62,10 @@ fn main() {
         url: "http://localhost:11434".into(),
         model,
         language: "fr".into(),
+        api: LlmApi::Ollama,
+        api_key: None,
+        timeout_secs: 180,
+        max_calls: 5,
     })
     .unwrap();
 

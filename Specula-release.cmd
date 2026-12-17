@@ -8,8 +8,8 @@ if not exist "%EXE%" (
   exit /b 1
 )
 echo.
-echo  ATTENTION: version RELEASE — interface figee au dernier « npm run build ».
-echo  Pour voir les modifs en cours: Specula.cmd ou « npm run app ».
+echo  ATTENTION: version RELEASE - interface figee au dernier "npm run build".
+echo  Pour voir les modifs en cours: Specula.cmd ou "npm run app".
 echo.
 start "" "%EXE%"
 exit /b 0

@@ -30,7 +30,11 @@ export function resolveLocalBinScript(name) {
 
 function installDependencies() {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = spawnSync(npm, ["install", "--no-audit", "--no-fund"], {
+  // `npm ci` : installation reproductible, strictement conforme à
+  // package-lock.json (ne modifie jamais le lockfile).
+  const npmArgs = ["ci", "--no-audit", "--no-fund"];
+  console.log(`> ${npm} ${npmArgs.join(" ")}  (dans ${root})`);
+  const result = spawnSync(npm, npmArgs, {
     cwd: root,
     stdio: "inherit",
     shell: true,
@@ -52,7 +56,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
 
   let executable = resolveLocalBin(command);
   if (!existsSync(executable)) {
-    console.log("Dépendances JavaScript absentes ou incomplètes ; installation en cours...");
+    console.log("Dépendances JavaScript absentes ou incomplètes : installation via npm ci (package-lock.json)...");
     installDependencies();
     executable = resolveLocalBin(command);
   }

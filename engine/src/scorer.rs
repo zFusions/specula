@@ -113,7 +113,12 @@ pub fn score_article(
         reasons.push("critical keyword matched".to_string());
     }
 
-    let relevance_score = (0.4 * trust + 0.3 * freshness + 0.3 * keyword_score).clamp(0.0, 1.0);
+    let mut relevance_score = (0.4 * trust + 0.3 * freshness + 0.3 * keyword_score).clamp(0.0, 1.0);
+    // Vendor blogs mix real advisories with product marketing: a small
+    // handicap so an independent report of the same news wins.
+    if feed.source_type.as_deref() == Some("official_blog") {
+        relevance_score = (relevance_score - 0.05).max(0.0);
+    }
 
     // Broad keywords contribute less than a direct title match. Critical event
     // indicators dominate source trust so a severe incident cannot be buried.
@@ -153,7 +158,9 @@ pub fn score_article(
     // CVE mentioned in passing in an AI post's excerpt is not an alert.
     let importance = if direct_critical_hit {
         Importance::Critical
-    } else if priority_score >= 0.75 || (feed.trust_level == Some(3) && !keyword_hits.is_empty()) {
+    } else if priority_score >= 0.75 {
+        // Importance follows the event, not the outlet: a trusted source
+        // writing about anything on-theme is not "high" by itself.
         Importance::High
     } else {
         Importance::Normal
@@ -170,6 +177,30 @@ pub fn score_article(
         keyword_hits: keyword_hit_count,
         title_keyword_hits,
         themed: theme.is_some(),
+    }
+}
+
+/// Raise importance from verified facts: a CVE listed in CISA KEV is being
+/// exploited now (critical); a CVSS >= 9 flaw or EPSS >= 50 % is high.
+pub fn apply_threat_facts(s: &mut ScoredArticle, facts: &crate::intel::ThreatFacts) {
+    if facts.is_empty() {
+        return;
+    }
+    if facts.exploited() {
+        s.importance = Importance::Critical;
+        s.priority_score = 1.0;
+        s.reasons.push("CVE exploitée (catalogue CISA KEV)".into());
+        return;
+    }
+    let cvss = facts.max_cvss().unwrap_or(0.0);
+    let epss = facts.max_epss().unwrap_or(0.0);
+    if cvss >= 9.0 || epss >= 0.5 {
+        if s.importance == Importance::Normal {
+            s.importance = Importance::High;
+        }
+        s.priority_score = s.priority_score.max(0.8);
+        s.reasons
+            .push(format!("CVSS {cvss:.1} / EPSS {:.0} %", epss * 100.0));
     }
 }
 

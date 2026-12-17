@@ -13,7 +13,14 @@ pub const MAX_FEED_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_PAGE_BYTES: u64 = 2 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const USER_AGENT: &str = concat!("Specula/", env!("CARGO_PKG_VERSION"), " feed reader");
+// Identifies the bot honestly while matching the "compatible" form that
+// sites behind bot filters usually accept (a bare "Specula" agent was often
+// refused when reading og:image from article pages).
+const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (compatible; Specula/",
+    env!("CARGO_PKG_VERSION"),
+    "; +https://github.com/zFusions/specula)"
+);
 
 #[derive(Debug)]
 pub enum FetchResult {
@@ -100,6 +107,20 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 );
                 return is_public_ipv4(embedded);
             }
+            // Deprecated IPv4-compatible ::a.b.c.d (e.g. ::7f00:1): decode.
+            if seg[0..6] == [0; 6] && !(seg[6] == 0 && seg[7] <= 1) {
+                let embedded = Ipv4Addr::new(
+                    (seg[6] >> 8) as u8,
+                    seg[6] as u8,
+                    (seg[7] >> 8) as u8,
+                    seg[7] as u8,
+                );
+                return is_public_ipv4(embedded);
+            }
+            // 2001:2::/48 benchmarking.
+            if seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0 {
+                return false;
+            }
             // Teredo 2001::/32 tunnels to a client IPv4 (obfuscated) — refuse
             // outright rather than trying to decode it.
             if seg[0] == 0x2001 && seg[1] == 0x0000 {
@@ -109,6 +130,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 || v6.is_unspecified()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
                 || (v6.segments()[0] & 0xff00) == 0xff00 // ff00::/8 multicast
                 || v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8) // doc range
         }
@@ -127,6 +149,7 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || o[0] == 100 && (o[1] & 0xc0) == 64 // 100.64/10 CGNAT
         || o[0] == 192 && o[1] == 0 && o[2] == 0 // 192.0.0/24
         || o[0] == 192 && o[1] == 0 && o[2] == 2 // TEST-NET-1
+        || o[0] == 192 && o[1] == 88 && o[2] == 99 // 6to4 relay anycast
         || o[0] == 198 && (o[1] & 0xfe) == 18 // 198.18/15 benchmark
         || o[0] == 198 && o[1] == 51 && o[2] == 100 // TEST-NET-2
         || o[0] == 203 && o[1] == 0 && o[2] == 113 // TEST-NET-3
@@ -152,13 +175,29 @@ impl HttpClient {
                 // initial check_url would have rejected.
                 let scheme_ok = attempt.url().scheme() == "https"
                     || (allow_private_redirects && attempt.url().scheme() == "http");
-                if scheme_ok && attempt.previous().len() < 5 {
+                // An IP-literal host never goes through the DNS resolver
+                // guard, so a redirect to https://192.168.1.1/ must be
+                // checked here.
+                let host_ok = allow_private_redirects
+                    || match attempt.url().host() {
+                        Some(url::Host::Ipv4(ip)) => is_public_ip(IpAddr::V4(ip)),
+                        Some(url::Host::Ipv6(ip)) => is_public_ip(IpAddr::V6(ip)),
+                        Some(url::Host::Domain(d)) => {
+                            let d = d.trim_end_matches('.').to_ascii_lowercase();
+                            d != "localhost" && !d.ends_with(".localhost")
+                        }
+                        None => false,
+                    };
+                if scheme_ok && host_ok && attempt.previous().len() < 5 {
                     attempt.follow()
                 } else {
                     attempt.stop()
                 }
             }))
             .dns_resolver(Arc::new(SafeResolve { allow_private }))
+            // A system/env proxy would resolve the target itself and bypass
+            // the resolver guard above.
+            .no_proxy()
             .build()?;
         Ok(Self {
             inner,
@@ -252,6 +291,27 @@ impl HttpClient {
         Ok(req.timeout(timeout).send()?)
     }
 
+    /// POST JSON with `Authorization: Bearer <token>` and a custom timeout
+    /// (OpenAI-compatible LLM endpoints such as GitHub Models).
+    pub fn post_json_bearer(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        bearer: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> EngineResult<reqwest::blocking::Response> {
+        self.check_url(url)?;
+        let mut req = self
+            .inner
+            .post(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(body);
+        if let Some(token) = bearer.filter(|t| !t.is_empty()) {
+            req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        Ok(req.timeout(timeout).send()?)
+    }
+
     /// POST JSON to an arbitrary URL (Discord webhooks). `bearer` unused for
     /// webhooks but kept for symmetry.
     pub fn post_json_raw(
@@ -311,7 +371,11 @@ impl HttpClient {
             return Ok(());
         };
         // IP literal?
-        if let Ok(ip) = host.parse::<IpAddr>() {
+        if let Ok(ip) = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
             if !is_public_ip(ip) {
                 return Err(EngineError::BlockedUrl {
                     url: url.to_string(),

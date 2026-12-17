@@ -1,6 +1,6 @@
 [package]
 name = "specula"
-description = "Specula desktop app — local feed watch to Discord"
+description = "Specula desktop app - local feed watch to Discord"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-opener = "2"
 
 [features]
 # `tauri dev` lance cargo --no-default-features → UI = Vite (live).

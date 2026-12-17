@@ -58,6 +58,8 @@ fn test_payload() -> specula_engine::renderer::DiscordPayload {
             template: Template::Standard,
             source_count: 1,
             related_names: &[],
+            theme_id: None,
+            facts: None,
         },
     )
 }

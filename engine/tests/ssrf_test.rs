@@ -25,6 +25,11 @@ fn blocks_private_and_special_ips() {
         "2001:db8::1",
         "::ffff:10.0.0.1", // IPv4-mapped IPv6
         "::ffff:127.0.0.1",
+        "::7f00:1",    // IPv4-compatible loopback
+        "::a00:1",     // IPv4-compatible 10.0.0.1
+        "fec0::1",     // site-local
+        "2001:2::1",   // benchmarking
+        "192.88.99.1", // 6to4 relay
     ] {
         assert!(!is_public_ip(ip.parse().unwrap()), "{ip} must be blocked");
     }

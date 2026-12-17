@@ -13,7 +13,7 @@ pub mod enricher;
 pub mod error;
 pub mod feedback;
 pub mod fetcher;
-pub mod local_llm;
+pub mod intel;
 pub mod logs;
 pub mod ollama;
 pub mod opml;

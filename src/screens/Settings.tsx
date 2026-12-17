@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { SPECULA_OLLAMA_MODEL } from "../constants/ollama";
-import { api, type EngineConfig } from "../lib/ipc";
+import { api, errorMessage, type EngineConfig } from "../lib/ipc";
 import { useT } from "../i18n";
+import { useToast } from "../lib/toast";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Spinner } from "../components/ui/Spinner";
@@ -10,6 +11,7 @@ import { Field } from "../components/ui/Field";
 
 export default function Settings() {
   const { t } = useT();
+  const toast = useToast();
   const [cfg, setCfg] = useState<EngineConfig | null>(null);
   const [saved, setSaved] = useState(false);
   const [schedEnabled, setSchedEnabled] = useState(true);
@@ -20,23 +22,46 @@ export default function Settings() {
     model?: string;
   } | null>(null);
   const [diagPath, setDiagPath] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    api.getConfig().then((c) => {
-      setCfg({
-        ...c,
-        engine: { ...c.engine, ollama_model: SPECULA_OLLAMA_MODEL },
-      });
-    }).catch(() => {});
-    api.schedulerStatus().then((s) => setSchedEnabled(s.enabled)).catch(() => {});
-    api.autostartStatus().then(setAutoStart).catch(() => {});
-    api.ollamaStatus().then(setOllama).catch(() => {});
-  }, []);
+  const load = () => {
+    setLoadError(null);
+    api
+      .getConfig()
+      .then((c) => {
+        setCfg({
+          ...c,
+          engine: { ...c.engine, ollama_model: SPECULA_OLLAMA_MODEL },
+        });
+        // Lu après getConfig : une config illisible y est détectée.
+        return api.appInfo().then((info) => setConfigError(info.config_error));
+      })
+      .catch((e) => setLoadError(errorMessage(e)));
+    const fail = (e: unknown) => toast.push(errorMessage(e), "danger");
+    api.schedulerStatus().then((s) => setSchedEnabled(s.enabled)).catch(fail);
+    api.autostartStatus().then(setAutoStart).catch(fail);
+    api.ollamaStatus().then(setOllama).catch(fail);
+  };
+
+  useEffect(load, []);
 
   if (!cfg) {
     return (
       <div className="page page-narrow">
-        <Spinner />
+        {loadError ? (
+          <Card>
+            <p className="text-sm text-danger">
+              {t.settings.loadError} : {loadError}
+            </p>
+            <Button variant="primary" onClick={load}>
+              {t.settings.retry}
+            </Button>
+          </Card>
+        ) : (
+          <Spinner />
+        )}
       </div>
     );
   }
@@ -54,13 +79,33 @@ export default function Settings() {
         ollama_model: SPECULA_OLLAMA_MODEL,
       },
     };
-    await api.saveConfig(payload);
-    setCfg(payload);
-    await api.setSchedulerEnabled(schedEnabled);
-    await api.autostartSet(autoStart);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-    api.ollamaStatus().then(setOllama).catch(() => {});
+    setSaving(true);
+    try {
+      await api.saveConfig(payload);
+      setCfg(payload);
+      setConfigError(null);
+      await api.setSchedulerEnabled(schedEnabled);
+      await api.autostartSet(autoStart);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
+    } finally {
+      setSaving(false);
+    }
+    api
+      .ollamaStatus()
+      .then(setOllama)
+      .catch((e) => toast.push(errorMessage(e), "danger"));
+  };
+
+  const exportDiag = async () => {
+    try {
+      setDiagPath(await api.exportDiagnostics());
+      toast.push(t.settings.diagExported, "ok");
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
+    }
   };
 
   return (
@@ -69,6 +114,13 @@ export default function Settings() {
         <h1 className="page-title">{t.settings.title}</h1>
         <p className="page-sub">{t.settings.subtitle}</p>
       </header>
+
+      {configError ? (
+        <Card className="note-bad">
+          <strong>{t.settings.configError}</strong>
+          <p className="text-sm">{configError}</p>
+        </Card>
+      ) : null}
 
       <Card>
         <h2 className="section-title card-title">{t.settings.sectionEngine}</h2>
@@ -142,7 +194,7 @@ export default function Settings() {
               <span className="setting-row__label">{t.settings.ollamaModel}</span>
               <p className="ollama-model-fixed" id="cfg-ollama-model">
                 <code>{SPECULA_OLLAMA_MODEL}</code>
-                <span className="meta"> — {t.settings.ollamaModelFixed}</span>
+                <span className="meta"> - {t.settings.ollamaModelFixed}</span>
               </p>
             </div>
             <div className="field-block">
@@ -166,7 +218,7 @@ export default function Settings() {
             }
           >
             {ollama.available
-              ? `Ollama OK — ${ollama.model ?? SPECULA_OLLAMA_MODEL}`
+              ? `Ollama OK - ${ollama.model ?? SPECULA_OLLAMA_MODEL}`
               : t.settings.ollamaOffline}
           </p>
         )}
@@ -189,26 +241,24 @@ export default function Settings() {
         <div className="setting-row setting-row--action">
           <div className="setting-row__copy">
             <span className="setting-row__label">{t.settings.exportDiag}</span>
-            <span className="setting-row__hint">
-              Fichier local pour le dépannage
-            </span>
+            <span className="setting-row__hint">{t.settings.diagHint}</span>
           </div>
           <Button
             variant="ghost"
             size="sm"
-            onClick={async () => setDiagPath(await api.exportDiagnostics())}
+            onClick={() => void exportDiag()}
           >
-            Exporter
+            {t.settings.diagExport}
           </Button>
         </div>
         {diagPath ? <p className="diag-path">{diagPath}</p> : null}
       </Card>
 
       <footer className="save-bar">
-        <Button variant="primary" onClick={save}>
-          {t.common.save}
+        <Button variant="primary" onClick={() => void save()} disabled={saving}>
+          {saving ? <Spinner /> : t.common.save}
         </Button>
-        {saved ? <span className="note-ok">Enregistré</span> : null}
+        {saved ? <span className="note-ok">{t.settings.saved}</span> : null}
       </footer>
     </div>
   );

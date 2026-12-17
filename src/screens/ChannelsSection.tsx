@@ -1,17 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  errorMessage,
   type ChannelRow,
-  type Guild,
+  type GuildChannel,
+  type PingMinImportance,
   type Role,
   type ThemeRow,
 } from "../lib/ipc";
-import { useT } from "../i18n";
+import { fmt, useT } from "../i18n";
+import { useToast } from "../lib/toast";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
 import { Spinner } from "../components/ui/Spinner";
 import { Field, SelectField } from "../components/ui/Field";
+
+/** Discord snowflake : 17 à 20 chiffres (même règle que côté Rust). */
+export const isSnowflake = (value: string) => /^\d{17,20}$/.test(value);
+
+/** Type Discord 0 = salon texte, 5 = salon d'annonces. */
+const isTextChannel = (c: GuildChannel) => c.type === 0 || c.type === 5;
 
 const emptyChannel = (guildId: string): ChannelRow => ({
   id: "",
@@ -26,65 +35,124 @@ const emptyChannel = (guildId: string): ChannelRow => ({
   max_article_age_hours: 48,
   digest_hour: null,
   ping_role_id: null,
+  ping_user_id: null,
+  ping_min_importance: "critical",
   enabled: true,
   last_digest_at: null,
 });
 
 type Props = {
   active?: boolean;
+  /** Serveur sélectionné dans l'écran Discord (requis pour un nouveau salon). */
+  guildId?: string;
+  /** Incrémenté par le parent pour forcer un rechargement (ex. après provisioning). */
+  refreshKey?: number;
 };
 
-export function ChannelsSection({ active = true }: Props) {
+type Editing = {
+  row: ChannelRow;
+  /** Id d'origine (vide pour un nouveau salon). */
+  originalId: string;
+};
+
+export function ChannelsSection({ active = true, guildId = "", refreshKey = 0 }: Props) {
   const { t } = useT();
+  const toast = useToast();
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [themes, setThemes] = useState<ThemeRow[]>([]);
-  const [guilds, setGuilds] = useState<Guild[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
-  const [editing, setEditing] = useState<ChannelRow | null>(null);
+  const [guildChannels, setGuildChannels] = useState<GuildChannel[]>([]);
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     Promise.all([api.listChannels(), api.listThemes()])
       .then(([ch, th]) => {
         setChannels(ch);
         setThemes(th);
       })
+      .catch((e) => toast.push(errorMessage(e), "danger"))
       .finally(() => setLoading(false));
-  };
+  }, [toast]);
 
   useEffect(() => {
     if (!active) return;
     refresh();
-    api.discordListGuilds().then(setGuilds).catch(() => {});
-  }, [active]);
+  }, [active, refreshKey, refresh]);
 
+  const editGuild = editing?.row.guild_id ?? "";
   useEffect(() => {
-    if (editing?.guild_id) {
-      api
-        .discordListRoles(editing.guild_id)
-        .then(setRoles)
-        .catch(() => setRoles([]));
-    }
-  }, [editing?.guild_id]);
+    setRoles([]);
+    setGuildChannels([]);
+    if (!isSnowflake(editGuild)) return;
+    api
+      .discordListRoles(editGuild)
+      .then(setRoles)
+      .catch((e) => toast.push(errorMessage(e), "danger"));
+    api
+      .discordListGuildChannels(editGuild)
+      .then((list) => setGuildChannels(list.filter(isTextChannel)))
+      .catch((e) => toast.push(errorMessage(e), "danger"));
+  }, [editGuild, toast]);
 
   const themeName = (id: string | null) =>
     themes.find((th) => th.id === id)?.name ?? t.channels.allThemes;
 
+  const setRow = (patch: Partial<ChannelRow>) =>
+    setEditing((e) => (e ? { ...e, row: { ...e.row, ...patch } } : e));
+
   const save = async () => {
     if (!editing) return;
-    const ch = { ...editing };
-    if (!ch.id) ch.id = `local-${Date.now()}`;
-    await api.upsertChannel(ch);
-    setEditing(null);
-    refresh();
+    const ch: ChannelRow = {
+      ...editing.row,
+      name: editing.row.name.trim(),
+      ping_user_id: editing.row.ping_user_id?.trim() || null,
+    };
+    if (!isSnowflake(ch.id) || !isSnowflake(ch.guild_id)) {
+      toast.push(t.channels.channelRequired, "warn");
+      return;
+    }
+    if (ch.ping_user_id && !isSnowflake(ch.ping_user_id)) {
+      toast.push(t.channels.pingUserInvalid, "warn");
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.upsertChannel(ch);
+      // Ancien salon local (id non Discord) rattaché à un vrai salon :
+      // on retire l'ancienne ligne pour éviter un doublon.
+      if (editing.originalId && editing.originalId !== ch.id) {
+        await api.deleteChannel(editing.originalId);
+      }
+      toast.push(t.channels.saved, "ok");
+      setEditing(null);
+      refresh();
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const remove = async (id: string) => {
-    await api.deleteChannel(id);
-    refresh();
+  const remove = async (c: ChannelRow) => {
+    if (!window.confirm(fmt(t.channels.confirmDelete, { name: c.name }))) return;
+    try {
+      await api.deleteChannel(c.id);
+      toast.push(t.channels.deleted, "ok");
+      refresh();
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
+    }
   };
 
   if (!active) return null;
+
+  const row = editing?.row;
+  // Un salon existant déjà lié à Discord garde son id ; sinon on choisit.
+  const needsChannelPick = Boolean(editing) && !(editing!.originalId && isSnowflake(editing!.originalId));
+  const usedIds = new Set(channels.map((c) => c.id));
+  const pickable = guildChannels.filter((c) => !usedIds.has(c.id) || c.id === row?.id);
 
   return (
     <section className="channels-section" aria-labelledby="channels-heading">
@@ -97,31 +165,48 @@ export function ChannelsSection({ active = true }: Props) {
         </div>
         <Button
           variant="primary"
-          onClick={() => {
-            setRoles([]);
-            setEditing(emptyChannel(guilds[0]?.id ?? ""));
-          }}
+          disabled={!isSnowflake(guildId)}
+          title={isSnowflake(guildId) ? undefined : t.channels.needGuild}
+          onClick={() => setEditing({ row: emptyChannel(guildId), originalId: "" })}
         >
           {t.channels.new}
         </Button>
       </div>
+      {!isSnowflake(guildId) ? <p className="meta">{t.channels.needGuild}</p> : null}
 
-      {editing && (
+      {editing && row && (
         <Card className="grid grid-cols-2 gap-4 md:grid-cols-3">
           <div className="space-y-1">
-            <label>{t.channels.name}</label>
-            <Field
-              value={editing.name}
-              onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-            />
+            <label>{t.channels.discordChannel}</label>
+            {needsChannelPick ? (
+              <SelectField
+                value={isSnowflake(row.id) ? row.id : ""}
+                onChange={(v) => {
+                  const picked = guildChannels.find((c) => c.id === v);
+                  setRow(
+                    picked
+                      ? {
+                          id: picked.id,
+                          name: picked.name,
+                          category_id: picked.parent_id ?? null,
+                        }
+                      : { id: "" }
+                  );
+                }}
+                options={[
+                  { value: "", label: t.channels.selectChannel },
+                  ...pickable.map((c) => ({ value: c.id, label: `#${c.name}` })),
+                ]}
+              />
+            ) : (
+              <p className="text-sm">#{row.name}</p>
+            )}
           </div>
           <div className="space-y-1">
             <label>{t.channels.theme}</label>
             <SelectField
-              value={editing.theme_id ?? ""}
-              onChange={(v) =>
-                setEditing({ ...editing, theme_id: v || null })
-              }
+              value={row.theme_id ?? ""}
+              onChange={(v) => setRow({ theme_id: v || null })}
               options={[
                 { value: "", label: t.channels.allThemes },
                 ...themes.map((th) => ({ value: th.id, label: th.name })),
@@ -131,8 +216,8 @@ export function ChannelsSection({ active = true }: Props) {
           <div className="space-y-1">
             <label>{t.channels.mode}</label>
             <SelectField
-              value={editing.mode}
-              onChange={(v) => setEditing({ ...editing, mode: v })}
+              value={row.mode}
+              onChange={(v) => setRow({ mode: v })}
               options={[
                 { value: "realtime", label: t.channels.modeRealtime },
                 { value: "daily", label: t.channels.modeDaily },
@@ -143,8 +228,8 @@ export function ChannelsSection({ active = true }: Props) {
           <div className="space-y-1">
             <label>{t.channels.template}</label>
             <SelectField
-              value={editing.template}
-              onChange={(v) => setEditing({ ...editing, template: v })}
+              value={row.template}
+              onChange={(v) => setRow({ template: v })}
               options={[
                 { value: "compact", label: t.channels.templateCompact },
                 { value: "standard", label: t.channels.templateStandard },
@@ -159,11 +244,10 @@ export function ChannelsSection({ active = true }: Props) {
               step="0.05"
               min="0"
               max="1"
-              value={editing.min_score}
+              value={row.min_score}
               onChange={(e) =>
-                setEditing({
-                  ...editing,
-                  min_score: parseFloat(e.target.value) || 0,
+                setRow({
+                  min_score: Math.min(1, Math.max(0, parseFloat(e.target.value) || 0)),
                 })
               }
             />
@@ -174,11 +258,13 @@ export function ChannelsSection({ active = true }: Props) {
               type="number"
               min="1"
               max="50"
-              value={editing.max_articles_per_cycle}
+              value={row.max_articles_per_cycle}
               onChange={(e) =>
-                setEditing({
-                  ...editing,
-                  max_articles_per_cycle: parseInt(e.target.value) || 10,
+                setRow({
+                  max_articles_per_cycle: Math.min(
+                    50,
+                    Math.max(1, parseInt(e.target.value) || 10)
+                  ),
                 })
               }
             />
@@ -188,40 +274,48 @@ export function ChannelsSection({ active = true }: Props) {
             <Field
               type="number"
               min="1"
-              value={editing.max_article_age_hours}
+              value={row.max_article_age_hours}
               onChange={(e) =>
-                setEditing({
-                  ...editing,
-                  max_article_age_hours: parseFloat(e.target.value) || 48,
-                })
+                setRow({ max_article_age_hours: parseFloat(e.target.value) || 48 })
               }
             />
           </div>
-          {editing.mode !== "realtime" && (
+          {row.mode !== "realtime" && (
             <div className="space-y-1">
               <label>{t.channels.digestHour}</label>
               <Field
                 type="number"
                 min="0"
                 max="23"
-                value={editing.digest_hour ?? ""}
+                value={row.digest_hour ?? ""}
                 onChange={(e) =>
-                  setEditing({
-                    ...editing,
+                  setRow({
                     digest_hour:
-                      e.target.value === "" ? null : parseInt(e.target.value),
+                      e.target.value === ""
+                        ? null
+                        : Math.min(23, Math.max(0, parseInt(e.target.value) || 0)),
                   })
                 }
               />
             </div>
           )}
           <div className="space-y-1">
+            <label>{t.channels.pingMin}</label>
+            <SelectField
+              value={row.ping_min_importance}
+              onChange={(v) => setRow({ ping_min_importance: v as PingMinImportance })}
+              options={[
+                { value: "off", label: t.channels.pingOff },
+                { value: "high", label: t.channels.pingHigh },
+                { value: "critical", label: t.channels.pingCritical },
+              ]}
+            />
+          </div>
+          <div className="space-y-1">
             <label>{t.channels.pingRole}</label>
             <SelectField
-              value={editing.ping_role_id ?? ""}
-              onChange={(v) =>
-                setEditing({ ...editing, ping_role_id: v || null })
-              }
+              value={row.ping_role_id ?? ""}
+              onChange={(v) => setRow({ ping_role_id: v || null })}
               options={[
                 { value: "", label: t.common.none },
                 ...roles
@@ -230,9 +324,25 @@ export function ChannelsSection({ active = true }: Props) {
               ]}
             />
           </div>
+          <div className="space-y-1">
+            <label>{t.channels.pingUser}</label>
+            <Field
+              inputMode="numeric"
+              value={row.ping_user_id ?? ""}
+              placeholder={t.channels.pingUserPlaceholder}
+              onChange={(e) =>
+                setRow({ ping_user_id: e.target.value.replace(/\D/g, "").slice(0, 20) || null })
+              }
+            />
+          </div>
           <div className="col-span-2 flex items-end gap-2 md:col-span-3">
-            <Button variant="primary" onClick={save}>
-              {t.common.save}
+            <Button
+              variant="primary"
+              onClick={save}
+              disabled={saving || !isSnowflake(row.id)}
+              title={isSnowflake(row.id) ? undefined : t.channels.channelRequired}
+            >
+              {saving ? <Spinner /> : t.common.save}
             </Button>
             <Button variant="ghost" onClick={() => setEditing(null)}>
               {t.common.cancel}
@@ -271,7 +381,13 @@ export function ChannelsSection({ active = true }: Props) {
                   </td>
                   <td className="px-4 py-2.5">
                     <Badge tone={c.mode === "realtime" ? "accent" : "neutral"}>
-                      {c.mode}
+                      {c.mode === "realtime"
+                        ? t.channels.modeRealtime
+                        : c.mode === "daily"
+                          ? t.channels.modeDaily
+                          : c.mode === "weekly"
+                            ? t.channels.modeWeekly
+                            : c.mode}
                     </Badge>
                   </td>
                   <td className="px-4 py-2.5 text-text-faint">{c.template}</td>
@@ -284,11 +400,16 @@ export function ChannelsSection({ active = true }: Props) {
                     <Button
                       variant="ghost"
                       className="mr-2"
-                      onClick={() => setEditing({ ...c })}
+                      onClick={() =>
+                        setEditing({
+                          row: { ...c, guild_id: isSnowflake(c.guild_id) ? c.guild_id : guildId },
+                          originalId: c.id,
+                        })
+                      }
                     >
                       {t.common.edit}
                     </Button>
-                    <Button variant="danger" onClick={() => remove(c.id)}>
+                    <Button variant="danger" onClick={() => remove(c)}>
                       {t.common.delete}
                     </Button>
                   </td>

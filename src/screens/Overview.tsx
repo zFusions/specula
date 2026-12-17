@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   api,
+  errorMessage,
+  onCycleError,
   onCycleFinished,
   type CycleReport,
   type DeliveryRow,
 } from "../lib/ipc";
-import { useT } from "../i18n";
+import { fmt, importanceLabel, statusLabel, useT } from "../i18n";
 import { useToast } from "../lib/toast";
+import { formatWhen } from "../lib/format";
+import { ExternalLink } from "../components/ExternalLink";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -14,16 +18,6 @@ import { Spinner } from "../components/ui/Spinner";
 import { Toggle } from "../components/ui/Toggle";
 
 const RECENT_LIMIT = 8;
-
-function formatWhen(iso: string | null | undefined) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 19).replace("T", " ");
-  return new Intl.DateTimeFormat("fr-FR", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(d);
-}
 
 export default function Overview() {
   const { t } = useT();
@@ -40,12 +34,13 @@ export default function Overview() {
   const [error, setError] = useState<string | null>(null);
 
   const refreshMeta = () => {
-    api.schedulerStatus().then(setSched).catch(() => {});
+    const fail = (e: unknown) => toast.push(errorMessage(e), "danger");
+    api.schedulerStatus().then(setSched).catch(fail);
     api
       .listFeeds()
       .then((f) => setFeedsCount(f.filter((x) => x.enabled).length))
-      .catch(() => {});
-    api.listDeliveries(RECENT_LIMIT).then(setRecent).catch(() => {});
+      .catch(fail);
+    api.listDeliveries(RECENT_LIMIT).then(setRecent).catch(fail);
   };
 
   useEffect(() => {
@@ -58,13 +53,18 @@ export default function Overview() {
       const fail = r.feeds_failed.length;
       toast.push(
         fail > 0
-          ? `Cycle terminé — ${sent} envoi${sent > 1 ? "s" : ""}, ${fail} flux en échec`
-          : `Cycle terminé — ${sent} envoi${sent > 1 ? "s" : ""}`,
+          ? fmt(t.overview.cycleDoneFailures, { sent, fail })
+          : fmt(t.overview.cycleDone, { sent }),
         fail > 0 ? "warn" : "ok"
       );
     });
+    const unErr = onCycleError((message) => {
+      setRunning(false);
+      toast.push(message, "danger");
+    });
     return () => {
-      un.then((f) => f());
+      un.then((f) => f()).catch(() => {});
+      unErr.then((f) => f()).catch(() => {});
     };
   }, [toast]);
 
@@ -75,12 +75,20 @@ export default function Overview() {
       const r = await api.runCycle(dry);
       setReport(r);
       refreshMeta();
+      // Un aperçu n'émet pas d'événement global : un seul toast, ici.
       if (dry) {
-        toast.push(`Aperçu : ${r.articles_seen} articles analysés`, "neutral");
+        toast.push(
+          fmt(t.overview.previewDone, {
+            n: r.articles_seen,
+            p: r.dry_run_payloads.length,
+          }),
+          "neutral"
+        );
       }
     } catch (e) {
-      setError(String(e));
-      toast.push(String(e), "danger");
+      const message = errorMessage(e);
+      setError(message);
+      toast.push(message, "danger");
     } finally {
       setRunning(false);
     }
@@ -88,8 +96,12 @@ export default function Overview() {
 
   const toggleScheduler = async (v: boolean) => {
     if (sched && sched.enabled === v) return;
-    await api.setSchedulerEnabled(v);
-    setSched((s) => (s ? { ...s, enabled: v } : s));
+    try {
+      await api.setSchedulerEnabled(v);
+      setSched((s) => (s ? { ...s, enabled: v } : s));
+    } catch (e) {
+      toast.push(`${t.overview.schedulerError} : ${errorMessage(e)}`, "danger");
+    }
   };
 
   const lastCycle = formatWhen(sched?.last_cycle_at) ?? t.overview.never;
@@ -128,19 +140,19 @@ export default function Overview() {
           <article className="stat-card stat-card--live">
             <span className="stat-label">{t.overview.articlesSeen}</span>
             <strong className={`stat-value${report ? "" : " is-empty"}`}>
-              {report?.articles_seen ?? "—"}
+              {report?.articles_seen ?? "-"}
             </strong>
           </article>
           <article className="stat-card stat-card--ok">
             <span className="stat-label">{t.overview.sent}</span>
             <strong className={`stat-value${report ? "" : " is-empty"}`}>
-              {report?.sent.length ?? "—"}
+              {report?.sent.length ?? "-"}
             </strong>
           </article>
           <article className="stat-card stat-card--bad">
             <span className="stat-label">{t.overview.failed}</span>
             <strong className={`stat-value${report ? "" : " is-empty"}`}>
-              {report ? report.feeds_failed.length : "—"}
+              {report ? report.feeds_failed.length : "-"}
             </strong>
           </article>
         </section>
@@ -162,18 +174,26 @@ export default function Overview() {
                   {t.overview.lastCycle} · {lastCycle}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Badge tone="accent">{report.feeds_fetched} fetch</Badge>
-                  <Badge>{report.feeds_not_modified} ×304</Badge>
-                  <Badge tone="ok">{report.sent.length} sent</Badge>
+                  <Badge tone="accent">
+                    {report.feeds_fetched} {t.overview.badgeFetched}
+                  </Badge>
+                  <Badge>
+                    {report.feeds_not_modified} {t.overview.badgeNotModified}
+                  </Badge>
+                  <Badge tone="ok">
+                    {report.sent.length} {t.overview.badgeSent}
+                  </Badge>
                   {report.dry_run_payloads.length > 0 ? (
-                    <Badge tone="warn">{report.dry_run_payloads.length} preview</Badge>
+                    <Badge tone="warn">
+                      {report.dry_run_payloads.length} {t.overview.badgePreview}
+                    </Badge>
                   ) : null}
                 </div>
                 {report.feeds_failed.length > 0 ? (
                   <ul className="report-list report-list--compact">
                     {report.feeds_failed.slice(0, 5).map(([id, err]) => (
                       <li key={id} className="cell-danger">
-                        <span className="mono">{id}</span> — {err}
+                        <span className="mono">{id}</span> - {err}
                       </li>
                     ))}
                   </ul>
@@ -191,11 +211,9 @@ export default function Overview() {
                                 : "neutral"
                           }
                         >
-                          {s.importance}
+                          {importanceLabel(t, s.importance)}
                         </Badge>
-                        <a href={s.url} target="_blank" rel="noreferrer">
-                          {s.title}
-                        </a>
+                        <ExternalLink href={s.url}>{s.title}</ExternalLink>
                       </li>
                     ))}
                   </ul>
@@ -214,13 +232,13 @@ export default function Overview() {
               <ul className="recent-list">
                 {recent.map((d) => (
                   <li key={d.id}>
-                    <time className="recent-time">
-                      {d.sent_at.slice(11, 16)} · {d.sent_at.slice(0, 10)}
+                    <time className="recent-time" dateTime={d.sent_at}>
+                      {formatWhen(d.sent_at)}
                     </time>
-                    <a href={d.article_url} target="_blank" rel="noreferrer">
-                      {d.article_title}
-                    </a>
-                    <Badge tone={d.status === "sent" ? "ok" : "warn"}>{d.status}</Badge>
+                    <ExternalLink href={d.article_url}>{d.article_title}</ExternalLink>
+                    <Badge tone={d.status === "sent" ? "ok" : "warn"}>
+                      {statusLabel(t, d.status)}
+                    </Badge>
                   </li>
                 ))}
               </ul>

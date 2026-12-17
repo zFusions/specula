@@ -111,10 +111,9 @@ export default function Onboarding({ onComplete, onCancel, editing = false }: Pr
         excluded_keywords: parseTerms(finalExcluded),
         volume: finalPreferences.volume,
         notes: finalNotes.trim(),
-        active_theme_ids:
-          finalPreferences.active_theme_ids?.length
-            ? finalPreferences.active_theme_ids
-            : deriveActiveThemeIds(finalRatings),
+        // Toujours recalculé depuis les réponses (premier onboarding comme
+        // édition) : sinon modifier ses réponses ne changerait pas les thèmes.
+        active_theme_ids: deriveActiveThemeIds(finalRatings),
       });
       // Profile is saved at this point — document generation is best-effort
       // and can be retried from the Profile screen if the model is slow.

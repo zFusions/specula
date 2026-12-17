@@ -39,9 +39,26 @@ pub struct EngineSection {
     /// Content/UI language for digests ("fr", "en", ...). Empty = "fr".
     #[serde(default)]
     pub language: String,
-    /// Enable the optional local-LLM digest via Ollama (§4.9).
-    #[serde(default)]
+    /// Enable the AI digest (French summary, "why it matters", relevance
+    /// check). Provider chosen by `llm_provider`.
+    #[serde(default, alias = "llm_enabled")]
     pub ollama_enabled: bool,
+    /// "ollama" (local server, desktop default), "github-models" (GitHub
+    /// Actions: authenticated with GITHUB_TOKEN, `models: read`), or
+    /// "openai-compatible" (any HTTPS /chat/completions endpoint, key in
+    /// SPECULA_LLM_API_KEY).
+    #[serde(default = "default_llm_provider")]
+    pub llm_provider: String,
+    /// Model for github-models / openai-compatible (ignored by Ollama,
+    /// which uses `ollama_model`).
+    #[serde(default)]
+    pub llm_model: String,
+    /// HTTPS endpoint for "openai-compatible".
+    #[serde(default)]
+    pub llm_endpoint: String,
+    /// Cap on AI calls per cycle (free tiers count requests per day).
+    #[serde(default = "default_llm_max_calls")]
+    pub llm_max_calls_per_cycle: usize,
     /// Ollama base URL.
     #[serde(default = "default_ollama_url")]
     pub ollama_url: String,
@@ -83,6 +100,12 @@ fn default_ollama_model() -> String {
 fn default_ollama_timeout() -> u64 {
     60
 }
+fn default_llm_provider() -> String {
+    "ollama".into()
+}
+fn default_llm_max_calls() -> usize {
+    12
+}
 
 impl Default for EngineSection {
     fn default() -> Self {
@@ -97,6 +120,10 @@ impl Default for EngineSection {
             ollama_url: default_ollama_url(),
             ollama_model: default_ollama_model(),
             ollama_timeout_seconds: default_ollama_timeout(),
+            llm_provider: default_llm_provider(),
+            llm_model: String::new(),
+            llm_endpoint: String::new(),
+            llm_max_calls_per_cycle: default_llm_max_calls(),
         }
     }
 }
@@ -129,7 +156,16 @@ impl EngineConfig {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| EngineError::Config(e.to_string()))?;
-        std::fs::write(path, text)?;
+        // Atomic replace: a crash mid-write must never leave a truncated
+        // config that the next start would silently replace by defaults.
+        let tmp = path.with_extension("toml.tmp");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
@@ -139,6 +175,14 @@ impl EngineConfig {
                 "config_version {} is newer than supported {}",
                 self.config_version, CONFIG_VERSION
             )));
+        }
+        match self.engine.llm_provider.as_str() {
+            "ollama" | "github-models" | "openai-compatible" => {}
+            other => {
+                return Err(EngineError::Config(format!(
+                    "llm_provider inconnu {other:?} (ollama, github-models, openai-compatible)"
+                )))
+            }
         }
         Ok(())
     }

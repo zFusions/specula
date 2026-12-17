@@ -1,5 +1,7 @@
 # Specula — Plan du jalon 0
 
+> **Document historique** (jalon 0, novembre 2026). L'état actuel est décrit dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ; ce plan n'est plus tenu à jour.
+
 > Plan d'architecture soumis pour validation. Aucun code applicatif avant approbation.
 > Licence : **MIT** (confirmé). Accent DA : à trancher sur mockup. Pas de référence NocturAI disponible — palette proposée ci-dessous, à itérer visuellement.
 

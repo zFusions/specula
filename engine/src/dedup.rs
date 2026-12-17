@@ -416,6 +416,366 @@ pub fn same_story(title_a: &str, title_b: &str) -> bool {
     shared >= 2 || (shared == 1 && wa.len().min(wb.len()) <= 2)
 }
 
+/// Merge keys for one story: CVE ids (title + excerpt) and named products or
+/// organisations from the title ("FortiWeb", "NemesIIS", "MetLife", "ASA").
+/// Titles alone miss most re-tellings of the same event: four outlets wrote
+/// four different headlines about one FortiWeb CVE.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoryKeys {
+    pub cves: Vec<String>,
+    pub entities: Vec<String>,
+    /// The title is about an incident or a flaw (exploit, breach, attack…).
+    pub incident: bool,
+}
+
+impl StoryKeys {
+    pub fn from_article(title: &str, summary: Option<&str>) -> Self {
+        let mut cves = extract_cves(title);
+        for c in extract_cves(summary.unwrap_or("")) {
+            if !cves.contains(&c) {
+                cves.push(c);
+            }
+        }
+        Self {
+            cves,
+            entities: title_entities(title),
+            incident: is_incident_title(title),
+        }
+    }
+
+    /// Flat, stored form: `cve:cve-2026-1234`, `ent:fortiweb`, `inc`.
+    pub fn to_vec(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.cves.iter().map(|c| format!("cve:{c}")).collect();
+        out.extend(self.entities.iter().map(|e| format!("ent:{e}")));
+        if self.incident {
+            out.push("inc".into());
+        }
+        out
+    }
+
+    pub fn from_vec(keys: &[String]) -> Self {
+        let mut k = Self::default();
+        for key in keys {
+            if let Some(c) = key.strip_prefix("cve:") {
+                k.cves.push(c.to_string());
+            } else if let Some(e) = key.strip_prefix("ent:") {
+                k.entities.push(e.to_string());
+            } else if key == "inc" {
+                k.incident = true;
+            }
+        }
+        k
+    }
+
+    /// Union, so a cluster remembers every source's identifiers.
+    pub fn absorb(&mut self, other: &StoryKeys) {
+        for c in &other.cves {
+            if !self.cves.contains(c) {
+                self.cves.push(c.clone());
+            }
+        }
+        for e in &other.entities {
+            if !self.entities.contains(e) {
+                self.entities.push(e.clone());
+            }
+        }
+        self.incident |= other.incident;
+    }
+}
+
+/// Big names that appear in a large share of all tech news: sharing one of
+/// them says nothing about being the same story.
+const COMMON_ENTITIES: &[&str] = &[
+    "cisa",
+    "fbi",
+    "nsa",
+    "ncsc",
+    "anssi",
+    "cert",
+    "cve",
+    "cvss",
+    "rce",
+    "kev",
+    "api",
+    "ai",
+    "ia",
+    "llm",
+    "usa",
+    "us",
+    "uk",
+    "eu",
+    "ue",
+    "vpn",
+    "ceo",
+    "it",
+    "os",
+    "pc",
+    "id",
+    "iot",
+    "gpu",
+    "cpu",
+    "google",
+    "microsoft",
+    "apple",
+    "amazon",
+    "aws",
+    "meta",
+    "openai",
+    "anthropic",
+    "nvidia",
+    "github",
+    "linux",
+    "windows",
+    "android",
+    "ios",
+    "chrome",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "x",
+    "cisco",
+    "intel",
+    "amd",
+    "ibm",
+    "oracle",
+    "samsung",
+    "tesla",
+    "spacex",
+    "deepmind",
+    "copilot",
+    "the",
+    "a",
+    "an",
+    "new",
+    "how",
+    "why",
+    "what",
+    "this",
+    "after",
+    "hackers",
+    "researchers",
+];
+
+/// Incident and flaw vocabulary (EN + FR), matched on normalized words.
+const INCIDENT_TERMS: &[&str] = &[
+    "exploit",
+    "exploits",
+    "exploited",
+    "exploiting",
+    "exploitation",
+    "flaw",
+    "flaws",
+    "vulnerability",
+    "vulnerabilities",
+    "bug",
+    "zero",
+    "0day",
+    "rce",
+    "breach",
+    "breaches",
+    "breached",
+    "hack",
+    "hacked",
+    "hackers",
+    "attack",
+    "attacks",
+    "attacked",
+    "ransomware",
+    "backdoor",
+    "backdoors",
+    "leak",
+    "leaked",
+    "compromise",
+    "compromised",
+    "malware",
+    "worm",
+    "patch",
+    "patched",
+    "patches",
+    "cve",
+    "faille",
+    "failles",
+    "attaque",
+    "piratage",
+    "piraté",
+    "fuite",
+    "vulnérabilité",
+    "rançongiciel",
+    "intrusion",
+];
+
+/// CVE ids, lowercase, deduplicated, in order of appearance.
+pub fn extract_cves(text: &str) -> Vec<String> {
+    let upper = text.to_uppercase();
+    let bytes = upper.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while let Some(pos) = upper[i..].find("CVE") {
+        let start = i + pos;
+        let mut j = start + 3;
+        // Accept "CVE-2026-1234", "CVE 2026-1234", "CVE‑2026‑1234" (U+2011).
+        let rest = &upper[j..];
+        let rest = rest.replace(['\u{2011}', '\u{2010}'], "-");
+        let rb = rest.as_bytes();
+        let mut k = 0;
+        if k < rb.len() && (rb[k] == b'-' || rb[k] == b' ') {
+            k += 1;
+        }
+        let y0 = k;
+        while k < rb.len() && rb[k].is_ascii_digit() {
+            k += 1;
+        }
+        let year_ok = k - y0 == 4;
+        let sep_ok = k < rb.len() && rb[k] == b'-';
+        if year_ok && sep_ok {
+            let n0 = k + 1;
+            let mut n1 = n0;
+            while n1 < rb.len() && rb[n1].is_ascii_digit() {
+                n1 += 1;
+            }
+            if n1 - n0 >= 4 {
+                let id = format!("cve-{}-{}", &rest[y0..k], &rest[n0..n1]);
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        j = (start + 3).min(bytes.len());
+        i = j;
+    }
+    out
+}
+
+/// Distinctive names in a title: words with an inner capital ("FortiWeb",
+/// "NemesIIS", "MetLife"), acronyms of 3+ letters ("ASA", "FTD"), and, in
+/// sentence-case titles, capitalised words after the first one ("Redsys",
+/// "Titanium"). Title Case headlines capitalise every word, so there only
+/// the first two forms count.
+pub fn title_entities(title: &str) -> Vec<String> {
+    let cleaned = crate::text::clean_text(title);
+    let words: Vec<&str> = cleaned
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ',' | ':'
+                        | ';'
+                        | '('
+                        | ')'
+                        | '"'
+                        | '\''
+                        | '«'
+                        | '»'
+                        | '“'
+                        | '”'
+                        | '‘'
+                        | '’'
+                        | '!'
+                        | '?'
+                )
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let alpha_words: Vec<&&str> = words
+        .iter()
+        .filter(|w| w.chars().next().is_some_and(|c| c.is_alphabetic()))
+        .collect();
+    let capitalised = alpha_words
+        .iter()
+        .filter(|w| w.chars().next().is_some_and(char::is_uppercase))
+        .count();
+    let title_case = !alpha_words.is_empty() && capitalised * 10 >= alpha_words.len() * 6;
+
+    let mut out: Vec<String> = Vec::new();
+    for (idx, raw) in words.iter().enumerate() {
+        let w = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        if w.chars().count() < 3 || !w.chars().next().is_some_and(char::is_alphabetic) {
+            continue;
+        }
+        let letters: Vec<char> = w.chars().filter(|c| c.is_alphabetic()).collect();
+        let inner_capital =
+            w.chars().skip(1).any(char::is_uppercase) && w.chars().any(char::is_lowercase);
+        let acronym = letters.len() >= 3 && letters.iter().all(|c| c.is_uppercase());
+        let proper = !title_case
+            && idx > 0
+            && w.chars().next().is_some_and(char::is_uppercase)
+            && w.chars().skip(1).all(|c| !c.is_uppercase());
+        if !(inner_capital || acronym || proper) {
+            continue;
+        }
+        let key = w.to_lowercase();
+        if COMMON_ENTITIES.contains(&key.as_str()) || STOPWORDS.contains(&key.as_str()) {
+            continue;
+        }
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+fn is_incident_title(title: &str) -> bool {
+    let norm = normalize_title(title);
+    norm.split_whitespace().any(|w| INCIDENT_TERMS.contains(&w))
+}
+
+/// Same story across sources, using titles and merge keys:
+/// 1. near-identical titles (`same_story`);
+/// 2. a shared CVE id;
+/// 3. two shared distinctive names ("Gemini Titanium");
+/// 4. one shared distinctive name when both titles are about an incident
+///    ("FortiWeb … flaw" / "FortiWeb … under attack");
+/// 5. a shared multi-word name ("Gemini Titanium");
+/// 6. three shared names of any kind ("OpenAI, Anthropic and Meta").
+///
+/// Rules 3-5 never merge titles whose numbers conflict (two releases).
+pub fn same_story_keys(title_a: &str, a: &StoryKeys, title_b: &str, b: &StoryKeys) -> bool {
+    if same_story(title_a, title_b) {
+        return true;
+    }
+    if a.cves.iter().any(|c| b.cves.contains(c)) {
+        return true;
+    }
+    if numbers_conflict(title_a, title_b) {
+        return false;
+    }
+    let shared = a.entities.iter().filter(|e| b.entities.contains(e)).count();
+    if shared >= 2 {
+        return true;
+    }
+    if shared >= 1 && a.incident && b.incident {
+        return true;
+    }
+    // A multi-word name both titles spell out ("Gemini Titanium", "Trend
+    // Micro"), as long as one of its words is distinctive.
+    let (na, nb) = (normalize_title(title_a), normalize_title(title_b));
+    let bigrams = |n: &str| -> std::collections::HashSet<(String, String)> {
+        let w: Vec<&str> = n.split_whitespace().collect();
+        w.windows(2)
+            .map(|p| (p[0].to_string(), p[1].to_string()))
+            .collect()
+    };
+    let (ba, bb) = (bigrams(&na), bigrams(&nb));
+    let distinctive = |w: &str| a.entities.iter().chain(b.entities.iter()).any(|e| e == w);
+    if ba.intersection(&bb).any(|(x, y)| {
+        (distinctive(x) || distinctive(y))
+            && !STOPWORDS.contains(&x.as_str())
+            && !STOPWORDS.contains(&y.as_str())
+    }) {
+        return true;
+    }
+    // Common names were filtered out of `entities`; count them here too.
+    let common = |t: &str| -> std::collections::HashSet<String> {
+        normalize_title(t)
+            .split_whitespace()
+            .filter(|w| COMMON_ENTITIES.contains(w) && w.len() >= 4)
+            .map(String::from)
+            .collect()
+    };
+    let shared_common = common(title_a).intersection(&common(title_b)).count();
+    shared + shared_common >= 3
+}
+
 /// "Node.js 26.15.0" vs "Node.js 24.1.0", or the same weekly column on two
 /// dates: both titles carry numbers and neither set contains the other, so
 /// they are two releases/editions, not one story told twice.
@@ -779,5 +1139,72 @@ mod tests {
             recall >= 0.4,
             "duplicate recall {recall:.2} below 0.40 ({caught_dups}/{total_dups})"
         );
+    }
+
+    #[test]
+    fn story_keys_merge_real_week() {
+        let k = |t: &str, s: &str| StoryKeys::from_article(t, Some(s));
+        let fw_a = (
+            "Recently Patched FortiWeb Vulnerability Comes Under Attack",
+            "Hackers are exploiting CVE-2026-142383 to plant FortiWeb admin accounts.",
+        );
+        let fw_b = ("Hackers exploit critical FortiWeb flaw to create rogue admin accounts", "Hackers are exploiting a critical Fortinet FortiWeb authentication bypass vulnerability.");
+        let fw_c = ("Hackers Exploit Critical FortiWeb Flaw to Plant Admin Backdoors that Survive Patching", "The vulnerability, tracked as CVE-2026-142383 (CVSS score: 9.8), refers to a path traversal flaw.");
+        for (a, b) in [(fw_a, fw_b), (fw_a, fw_c), (fw_b, fw_c)] {
+            assert!(
+                same_story_keys(a.0, &k(a.0, a.1), b.0, &k(b.0, b.1)),
+                "{} / {}",
+                a.0,
+                b.0
+            );
+        }
+        let cisco_a =
+            "Cisco Discloses Actively Exploited CVSS 10.0 VPN RCE Flaw in ASA and FTD Firewalls";
+        let cisco_b = "Cisco warns of max severity ASA, FTD firewall flaw exploited in attacks";
+        assert!(same_story_keys(
+            cisco_a,
+            &k(cisco_a, ""),
+            cisco_b,
+            &k(cisco_b, "")
+        ));
+        let met_a = "Insurance giants MetLife and Mutual of Omaha reveal breaches";
+        let met_b = "Insurance giant MetLife discloses breach of groups benefits portals";
+        assert!(same_story_keys(met_a, &k(met_a, ""), met_b, &k(met_b, "")));
+        let tm_a = "Trend Micro discloses data breach after NemesIIS attacks";
+        let tm_b =
+            "Japanese cybersecurity giant Trend Micro breached through NemesIIS vulnerability";
+        assert!(same_story_keys(tm_a, &k(tm_a, ""), tm_b, &k(tm_b, "")));
+        let gt_a = "Advancing frontier cyber defense with Gemini Titanium";
+        let gt_b = "Google Deepmind bringt Gemini Titanium: Neues Cybersecurity-Modell findet über 100 Zero-Days in 48 Stunden";
+        assert!(same_story_keys(gt_a, &k(gt_a, ""), gt_b, &k(gt_b, "")));
+        let ru_a = "IA et désinformation : OpenAI, Anthropic et Meta ont mis au jour une opération russe de recrutement à l'étranger";
+        let ru_b =
+            "Russia used Anthropic, OpenAI, and Meta tools to recruit foreigners for Putin's war";
+        assert!(same_story_keys(ru_a, &k(ru_a, ""), ru_b, &k(ru_b, "")));
+    }
+
+    #[test]
+    fn story_keys_keep_distinct_stories_apart() {
+        let k = |t: &str| StoryKeys::from_article(t, None);
+        let pairs = [
+            ("Hackers breach Redsys payment gateway, 500,000 credit cards exposed", "Luxury watchmaker OMEGA discloses data breach impacting customers"),
+            ("US Justice Department confirms cyberattack amid AI hacking wave", "Hostelworld data breach exposes guest bookings, contact details"),
+            ("OpenAI thinks AI agents need to get simpler", "Companies are using more AI, but the leaders are pulling further ahead, OpenAI says"),
+            ("Node.js 26.15.0 released", "Node.js 24.1.0 released"),
+        ];
+        for (a, b) in pairs {
+            assert!(!same_story_keys(a, &k(a), b, &k(b)), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn extracts_cves() {
+        assert_eq!(
+            extract_cves(
+                "tracked as CVE-2026-142383 (CVSS 9.8) and cve-2025-1234, again CVE-2026-142383"
+            ),
+            vec!["cve-2026-142383", "cve-2025-1234"]
+        );
+        assert!(extract_cves("CVE program funding").is_empty());
     }
 }

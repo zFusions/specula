@@ -163,7 +163,23 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
 fn looks_like_logo(url: &str) -> bool {
     let u = url.to_lowercase();
     [
-        "logo", "icon", "avatar", "banner", "sprite", "pixel", "favicon",
+        "logo",
+        "icon",
+        "avatar",
+        "banner",
+        "sprite",
+        "pixel",
+        "favicon",
+        // Site-wide share images: the same picture on every post says
+        // nothing about the story (CISA flag, default social cards).
+        "default-og",
+        "og-default",
+        "default_social",
+        "social-share-default",
+        "/sites/default/files/images/cisa",
+        "cisa_og",
+        "placeholder",
+        "share-default",
     ]
     .iter()
     .any(|p| u.contains(p))

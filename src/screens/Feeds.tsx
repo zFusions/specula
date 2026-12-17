@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type FeedRow, type ThemeRow } from "../lib/ipc";
+import { api, errorMessage, type FeedRow, type ThemeRow } from "../lib/ipc";
 import { useT } from "../i18n";
+import { useToast } from "../lib/toast";
 import { Card } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
 import { Spinner } from "../components/ui/Spinner";
@@ -11,6 +12,7 @@ type FilterMode = "all" | "errors" | "disabled";
 
 export default function Feeds() {
   const { t } = useT();
+  const toast = useToast();
   const [feeds, setFeeds] = useState<FeedRow[]>([]);
   const [themes, setThemes] = useState<ThemeRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,6 +25,7 @@ export default function Feeds() {
         setFeeds(f);
         setThemes(th);
       })
+      .catch((e) => toast.push(errorMessage(e), "danger"))
       .finally(() => setLoading(false));
 
   useEffect(() => {
@@ -32,8 +35,12 @@ export default function Feeds() {
   const themeName = (id: string) => themes.find((th) => th.id === id)?.name ?? id;
 
   const toggle = async (f: FeedRow) => {
-    await api.setFeedEnabled(f.id, !f.enabled);
-    setFeeds((fs) => fs.map((x) => (x.id === f.id ? { ...x, enabled: !f.enabled } : x)));
+    try {
+      await api.setFeedEnabled(f.id, !f.enabled);
+      setFeeds((fs) => fs.map((x) => (x.id === f.id ? { ...x, enabled: !f.enabled } : x)));
+    } catch (e) {
+      toast.push(errorMessage(e), "danger");
+    }
   };
 
   const shown = feeds.filter((f) => {
@@ -148,9 +155,9 @@ export default function Feeds() {
                       {f.status}
                     </Badge>
                   </td>
-                  <td className="cell-dim">{f.trust_level ?? "—"}</td>
+                  <td className="cell-dim">{f.trust_level ?? "-"}</td>
                   <td className="cell-muted">
-                    {f.last_fetched_at?.slice(0, 16).replace("T", " ") ?? "—"}
+                    {f.last_fetched_at?.slice(0, 16).replace("T", " ") ?? "-"}
                   </td>
                   <td className="cell-danger">{f.last_error ?? ""}</td>
                 </tr>

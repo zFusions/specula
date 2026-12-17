@@ -23,8 +23,8 @@ Chaque heure, Specula :
 
 1. Lit une soixantaine de sources choisies à la main (BleepingComputer, CERT-FR, The Hacker News, OpenAI, Google DeepMind, The Verge, Hacker News…) ;
 2. Jette ce qui ne te concerne pas : hors sujet, sponsorisé, trop vieux ;
-3. Regroupe les articles qui parlent du même sujet et n'en garde qu'un, le plus fiable. Une annonce reprise par cinq médias arrive une seule fois, avec la mention « Aussi couvert par » ;
-4. Ecrit un résumé court en français ;
+3. Regroupe les articles qui parlent du même sujet (même CVE, même produit, même entreprise) et n'en garde qu'un, le plus fiable. Une annonce reprise par cinq médias arrive une seule fois, avec la mention « Aussi couvert par ». Si un autre média en parle plus tard, le message déjà posté est complété au lieu d'en envoyer un nouveau ;
+4. Ecrit un résumé court en français et une section **Pourquoi c'est grave ?**, appuyée sur des faits vérifiés quand l'article cite une CVE : score CVSS, présence dans le catalogue des failles exploitées de la CISA (KEV), probabilité d'exploitation (EPSS) ;
 5. Poste le tout dans ton serveur Discord, un salon par thème.
 
 Le lundi, le salon **tops-de-la-semaine** reçoit les articles les plus importants de la semaine, uniquement sur les thèmes que tu suis.
@@ -82,7 +82,7 @@ Ouvre `hosted/watch_preferences.json` dans ton fork, clique sur le crayon pour l
 1. Onglet **Actions** de ton fork. GitHub coupe les tâches automatiques sur un fork : clique **I understand my workflows, go ahead and enable them**.
 2. Choisis **specula-watch** dans la liste, puis **Run workflow**.
 
-Le premier passage prend environ 10 minutes (GitHub compile Specula et télécharge le petit modèle d'IA). Il crée la catégorie **Specula** et les salons dans ton serveur, mais **n'envoie aucun article** : il note tout ce qui existe déjà pour ne pas te noyer sous des centaines de messages. Les articles arrivent à partir du passage suivant, une heure plus tard. Ensuite, tout est automatique.
+Le premier passage prend environ 10 minutes (GitHub compile Specula). Il crée la catégorie **Specula** et les salons dans ton serveur, mais **n'envoie aucun article** : il note tout ce qui existe déjà pour ne pas te noyer sous des centaines de messages. Les articles arrivent à partir du passage suivant, une heure plus tard. Ensuite, tout est automatique.
 
 > **Un seul salon te suffit ?** Saute l'étape 1. Dans ton salon Discord : **Modifier le salon > Intégrations > Webhooks > Nouveau webhook**, copie l'URL, et crée un seul secret `SPECULA_WEBHOOK_URL` avec cette URL. Tous les articles arriveront dans ce salon.
 
@@ -136,9 +136,11 @@ Chaque article reçoit une note de pertinence, calculée à partir de trois chos
 - avoir moins de 48 heures ;
 - ne pas être un sujet déjà envoyé dans les 7 derniers jours, même sous un autre titre ou par un autre média.
 
-Les alertes graves (CVE, zero-day, faille exploitée) dans le titre passent toujours et sont marquées 🔴.
+Le niveau de risque suit l'événement, pas le média : 🔴 critique pour une faille déjà exploitée (catalogue CISA KEV) ou un zero-day, 🟠 élevé pour une faille notée CVSS 9 ou plus, 🟢 modéré sinon. Les podcasts, webinaires et newsletters sont écartés : les mêmes sujets arrivent par les médias d'actualité.
 
-Ensuite, le petit modèle d'IA embarqué relit l'article, écrit le résumé en français et écarte ce qu'il juge hors sujet. S'il ne répond pas, Specula envoie un résumé simple tiré de la source plutôt que rien.
+Ensuite, l'IA relit l'article, écrit le résumé en français, garde le titre d'origine (ou le reformule s'il est flou) et écarte ce qu'elle juge hors sujet. En ligne, c'est GitHub Models (gratuit, aucun secret à ajouter) ; sur le PC, c'est Ollama si tu l'as installé. Sans IA, Specula reprend les phrases complètes de l'extrait de la source, et n'envoie pas un article qui n'a pas d'extrait (sauf alerte critique).
+
+Exemple de pied de message : `BleepingComputer • 🔴 Risque critique · Pertinence 82 % • 15/12/2026 21:53`.
 
 La liste des sources est dans [`catalog-seed/`](catalog-seed). Tu peux en ajouter dans ton fork en copiant le format d'un bloc existant.
 
@@ -195,7 +197,7 @@ cargo run -p specula-cli -- run-cycle --config hosted/config.toml --db /tmp/spec
 | `hosted/` | Les réglages de la veille en ligne |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md), [catalogue](docs/CATALOG.md), [bot Discord en détail](docs/BOT_GUIDE.md) |
 
-Sécurité : le contenu des flux n'est jamais interprété (HTML retiré, aucune mention possible), les requêtes vers les adresses privées sont bloquées, et le modèle d'IA téléchargé est vérifié par empreinte SHA-256 avant d'être chargé. Pour signaler une faille : [SECURITY.md](SECURITY.md).
+Sécurité : le contenu des flux n'est jamais interprété (HTML retiré, aucune mention possible), les requêtes vers les adresses privées sont bloquées, et le texte des articles est traité comme une donnée par l'IA (jamais comme une instruction) puis nettoyé avant d'arriver sur Discord. Pour signaler une faille : [SECURITY.md](SECURITY.md).
 
 ## Licence
 

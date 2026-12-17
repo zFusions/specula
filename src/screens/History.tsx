@@ -1,21 +1,36 @@
-import { useEffect, useState } from "react";
-import { api, type DeliveryRow } from "../lib/ipc";
-import { useT } from "../i18n";
+import { useEffect, useMemo, useState } from "react";
+import { api, errorMessage, type ChannelRow, type DeliveryRow } from "../lib/ipc";
+import { statusLabel, useT } from "../i18n";
+import { useToast } from "../lib/toast";
+import { formatWhen } from "../lib/format";
 import { Card } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
 import { Spinner } from "../components/ui/Spinner";
+import { ExternalLink } from "../components/ExternalLink";
 
 export default function History() {
   const { t } = useT();
+  const toast = useToast();
   const [items, setItems] = useState<DeliveryRow[]>([]);
+  const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     api
       .listDeliveries(300)
       .then(setItems)
+      .catch((e) => toast.push(errorMessage(e), "danger"))
       .finally(() => setLoading(false));
-  }, []);
+    api
+      .listChannels()
+      .then(setChannels)
+      .catch(() => setChannels([]));
+  }, [toast]);
+
+  const channelNames = useMemo(
+    () => new Map(channels.map((c) => [c.id, c.name])),
+    [channels]
+  );
 
   return (
     <div className="page">
@@ -42,31 +57,34 @@ export default function History() {
               </tr>
             </thead>
             <tbody>
-              {items.map((d) => (
-                <tr key={d.id}>
-                  <td className="cell-muted">{d.sent_at.slice(0, 16).replace("T", " ")}</td>
-                  <td>
-                    <a href={d.article_url} target="_blank" rel="noreferrer">
-                      {d.article_title}
-                    </a>
-                  </td>
-                  <td className="cell-muted">{d.channel_id.slice(0, 12)}</td>
-                  <td>
-                    <Badge
-                      tone={
-                        d.status === "sent"
-                          ? "ok"
-                          : d.status === "pending"
-                            ? "warn"
-                            : "danger"
-                      }
-                    >
-                      {d.status}
-                    </Badge>
-                  </td>
-                  <td className="cell-dim">{d.score != null ? d.score.toFixed(2) : "—"}</td>
-                </tr>
-              ))}
+              {items.map((d) => {
+                const name = channelNames.get(d.channel_id);
+                return (
+                  <tr key={d.id}>
+                    <td className="cell-muted">{formatWhen(d.sent_at) ?? "-"}</td>
+                    <td>
+                      <ExternalLink href={d.article_url}>{d.article_title}</ExternalLink>
+                    </td>
+                    <td className="cell-muted" title={d.channel_id}>
+                      {name ? `#${name}` : d.channel_id.slice(0, 12)}
+                    </td>
+                    <td>
+                      <Badge
+                        tone={
+                          d.status === "sent"
+                            ? "ok"
+                            : d.status === "pending"
+                              ? "warn"
+                              : "danger"
+                        }
+                      >
+                        {statusLabel(t, d.status)}
+                      </Badge>
+                    </td>
+                    <td className="cell-dim">{d.score != null ? d.score.toFixed(2) : "-"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

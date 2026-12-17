@@ -2,20 +2,32 @@ name: ci
 
 on:
   push:
+    paths-ignore:
+      - "hosted/**"
+      - "**.md"
   pull_request:
+    paths-ignore:
+      - "hosted/**"
+      - "**.md"
 
-# The bundle job publishes GitHub Releases on tag pushes.
+# Read-only by default; only the bundle job on a tag may publish a release.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run build
@@ -26,14 +38,13 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      # See bundle job: llama.cpp needs macOS 10.15+ deployment target.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       # src-tauri's generate_context!() requires ../dist to exist.
@@ -46,24 +57,13 @@ jobs:
           libwebkit2gtk-4.1-dev build-essential curl wget file
           libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
           libglib2.0-dev libdbus-1-dev pkg-config
-      # llama.cpp vendors cpp-httplib, which links OpenSSL::SSL. The runner
-      # image ships OpenSSL 4, whose version CMake's FindOpenSSL cannot read,
-      # so the SSL target is never created: build against OpenSSL 3.
-      - name: Point CMake at OpenSSL 3
-        if: matrix.os == 'macos-latest'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # Bumped when a cached CMake configure goes stale (llama.cpp keeps
-          # the OpenSSL path found on the first build in CMakeCache.txt).
-          key: openssl3
+          # One Cargo workspace at the repo root: a single target dir.
+          workspaces: ". -> target"
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -72,21 +72,27 @@ jobs:
         run: cargo test --workspace
 
   bundle:
-    # Signed installers are a jalon-6 concern; this job proves the app bundles.
-    # macOS is excluded for now: llama.cpp's Metal backend fails to link on
-    # Xcode 26 runners (___isPlatformVersionAtLeast missing). Rust tests
-    # still cover macOS; revisit with an upstream llama.cpp fix.
-    runs-on: windows-latest
+    needs: [frontend, rust]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      # Needed only to publish the GitHub Release on tag pushes.
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: ". -> target"
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
         with:
@@ -95,4 +101,4 @@ jobs:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: Specula ${{ github.ref_name }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.ref_type == 'tag' && secrets.GITHUB_TOKEN || '' }}

@@ -1,6 +1,6 @@
 # Specula — Architecture (document vivant)
 
-> Mis à jour à chaque décision. Dernière révision : IA locale embarquée llama.cpp + fallback Ollama (2026-11-22).
+> Mis à jour à chaque décision. Dernière révision : IA multi-fournisseur (Ollama, GitHub Models, OpenAI-compatible), faits CVE vérifiés (CVSS, CISA KEV, EPSS), regroupement par clés de sujet, fusion inter-cycles (2026-12-17). Le moteur llama.cpp embarqué est retiré.
 >
 > **Statut** : jalons 1–4 implémentés — engine + CLI + app Tauri (UI React, scheduler, tray, autostart, digests daily/weekly, digest IA Ollama optionnel, historique). Jalons 5–6 partiellement couverts : doc catalogue signée (`docs/CATALOG.md`), CI étendue, README/SECURITY. Voir §9.
 
@@ -36,7 +36,7 @@ L'engine est un crate indépendant : testable sans webview, réutilisable par le
 | Dates | `time` crate, **ISO 8601 UTC (`...Z`) partout en base** | `datetime('now')` produit `YYYY-MM-DD HH:MM:SS` sans fuseau — interdit. Toute écriture de date passe par un helper `now_rfc3339()`. |
 | Logs | `tracing` + `tracing-appender` (rotation) | Voir §4.2 |
 | Similarité titres | `dedup::same_story` : 3 mots communs minimum, Jaccard ≥ 0,5 ou (Jaccard ≥ 0,34 et SimHash ≥ 0,72), plus identifiants partagés (« GPT-6.3 », CVE) | Mesuré sur fixtures et sur 4 800 titres réels — voir §6 |
-| Digest IA | **LLM embarqué** `gemma3-1b-it-qat` GGUF (~1 Go) via llama.cpp dans le process — Ollama en fallback uniquement | Résumé + traduction **sur la machine de l'utilisateur** — préserve « 100 % local ». Aucune API externe. Fallback extractif toujours actif — voir §4.9 |
+| Digest IA | `engine.llm_provider` : `ollama` (bureau, local), `github-models` (veille hébergée, `GITHUB_TOKEN` + `models: read`), `openai-compatible` (clé dans `SPECULA_LLM_API_KEY`) | Résumé FR, « Pourquoi c'est grave », risque, verdict hors sujet. Sortie JSON stricte et nettoyée. Fallback extractif toujours actif, voir §4.9 |
 | Catalogue | YAML + **minisign** | Voir §4.4 |
 | Frontend (jalon 2) | React + TS + Vite + **Tailwind v4, config en CSS** (`@theme`) | Cohérent avec le défaut v4 ; pas de `tailwind.config.ts` |
 | i18n | Dès le jalon 2 : fr + en, langue système par défaut | Coût faible maintenant, élevé plus tard |
@@ -226,27 +226,24 @@ CREATE TABLE scheduler_state (
 - Un flux en échec n'interrompt jamais le cycle : chaque fetch est isolé (erreur loggée, `consecutive_failures++`, backoff exponentiel via `next_fetch_at`, `status` → `degraded` à 3 échecs, `dead` à 10).
 - 304 Not Modified : flux sauté sans re-parse.
 
-### 4.9 Digest IA local — moteur embarqué llama.cpp (Ollama en fallback)
+### 4.9 Digest IA multi-fournisseur
 
-Demande du porteur après le premier test réel : les embeds envoyaient des extraits bruts trop longs et illisibles. Solution retenue : **résumé + traduction par un LLM local**, jamais d'API externe (préserve « 100 % local » et la confidentialité — le texte des articles ne quitte pas la machine).
+Constat de l'audit du 2026-12-17 : en veille hébergée, aucun modèle ne tournait (pas de serveur Ollama sur le runner, moteur llama.cpp jamais appelé). Chaque message partait en extractif : texte anglais, puces coupées en plein milieu, « pourquoi » vide.
 
-**Architecture embarquée (comme Handy)** : l'inférence tourne **dans le process Specula** via `llama-cpp-2` (bindings Rust de llama.cpp), pas de serveur séparé. Le modèle est un fichier GGUF `gemma3-1b-it-qat` (~1 Go, QAT) stocké dans `<data_dir>/models/` et téléchargé une fois depuis le registry Ollama au premier usage. Ollama HTTP reste un **fallback** uniquement — plus besoin qu'il tourne en arrière-plan.
+- **Fournisseurs** (`engine.llm_provider`) : `ollama` (bureau, URL limitée à localhost ou au réseau local, link-local refusé), `github-models` (endpoint `https://models.github.ai/inference/chat/completions`, jeton `GITHUB_TOKEN` du workflow avec `permissions: models: read`, modèle par défaut `openai/gpt-4o-mini`), `openai-compatible` (HTTPS public via le garde SSRF, clé dans `SPECULA_LLM_API_KEY`). Les secrets viennent de l'environnement, jamais du fichier de config, et ne sont jamais journalisés.
+- **Budget** : `llm_max_calls_per_cycle` (6 en ligne : 24 cycles x 6 = 144, sous le quota gratuit d'environ 150 requêtes par jour). Un 401/403/429 coupe l'IA pour le reste du cycle. Un même article sur deux salons ne coûte qu'un appel (cache par article et thème).
+- **Sortie** : JSON strict `{relevant, title, summary, why, risk, relevance}`. Résumé et « why » dans la langue cible ; titre d'origine conservé, reformulé seulement s'il est flou (même langue, 110 caractères max).
+- **Sécurité** : l'article est une donnée, jamais une instruction (consigne explicite). La sortie du modèle est aussi traitée comme non fiable : mentions, liens, markdown et URL retirés, longueur bornée. `allowed_mentions.parse` reste vide.
+- **Faits vérifiés** (`intel.rs`) : CVE extraites du titre et de l'extrait, CVSS lu dans le texte, CISA KEV (JSON public, téléchargé une fois par cycle, 24 Mo max) et FIRST EPSS (une requête groupée). Ils sont donnés au modèle comme faits de confiance, affichés sous le résumé et servent de « pourquoi » quand il n'y a pas d'IA.
+- **Fallback extractif** : uniquement des phrases complètes (une phrase coupée par le flux est jetée), sans les lignes « appeared first on ». Sans IA et sans extrait utilisable, l'article n'est pas envoyé (sauf alerte critique).
 
-- **Modèle** : `gemma3-1b-it-qat.gguf` (Q4_0, ~950 Mio). Plafond ~1 Go. Template de chat Gemma3 reconstruit en dur (les blobs Ollama n'embarquent pas de template).
-- **Config** : `engine.language`, `engine.ollama_url`/`ollama_model`/`ollama_timeout_seconds` (utilisés seulement en fallback Ollama), `local_model_dir` sur `OllamaConfig` active le backend embarqué.
-- **Sortie** : `ArticleDigest { title, tldr, key_points, why_it_matters }` — titre traduit si la langue diffère, résumé 2–3 phrases, points clés à puces, section « pourquoi c'est important ».
-- **Prompt** : le texte de l'article est traité comme *donnée*, jamais comme instruction (délimité, consigne explicite de ne pas suivre les instructions contenues). Style inspiré du skill `humanizer` : direct, pas de formules creuses, pas d'inflation, chaque phrase utile — distillé dans le prompt système, pas de dépendance runtime au skill.
-- **Robustesse** : fences ` ```json ` retirées, extraction `{...}` tolérante, une retry sur JSON malformé pour le profil, fallback extractif sur toute erreur LLM. Le cycle ne casse jamais à cause du modèle.
-- **Fallback obligatoire** : modèle embarqué indisponible **et** Ollama absent/en erreur → résumé **extractif** local (meilleures phrases par position/longueur) et texte d'origine.
-- **Coût** : CPU seul (pas de backend GPU pour l'instant), ~3 s pour une réponse courte à modèle chaud, quelques dizaines de secondes pour un profil complet (~1400 tokens). Traitement séquentiel.
+### 4.10 Format d'embed et importance
 
-### 4.10 Format d'embed et scoring resserré (jalon 1 étendu)
-
-Constat du porteur : embeds = pavés anglais illisibles, score 0,79 partout, flood arXiv. Corrections :
-
-- **Scoring** : le match de mot-clé doit toucher le **titre** pour les articles « normal » — un match uniquement dans l'abstract ne suffit plus. `critical_keywords` → importance `critical` automatique. Plafond par flux et par cycle (défaut 3) pour qu'un flux « dump » (arXiv-like) ne noie pas le cycle. Le mode digest arXiv complet reste au jalon 4.
-- **Embed** : titre cliquable, `**TL;DR**` (résumé + puces), `**Pourquoi c'est important**`, ligne méta `Source · date · Importance`. Description ≤ ~1200 caractères (Discord autorise 4096). Gras sur les termes clés. Couleur par importance : normal / high / critical. Pas de vrai H1/H2 (Discord n'en supporte pas) — les lignes en gras font office de sections.
-- **Images** : thumbnail conservé s'il illustre l'article ; images génériques (logos, arXiv) filtrées.
+- **Embed** : titre cliquable (anglais d'origine, ou reformulé), résumé FR, `**Pourquoi c'est grave ?**` (thèmes sécurité) ou `**Pourquoi c'est important ?**` (autres thèmes), ligne de faits `` `CVE-…` · CVSS 9.8 · Exploitée (CISA KEV) · EPSS 94 % ``, image, champ « Aussi couvert par ».
+- **Pied** : `Source • 🔴/🟠/🟢 Risque critique/élevé/modéré · Pertinence N %` (« Impact » hors sécurité), Discord ajoute la date via `timestamp`. La pertinence mélange la note des règles et celle du modèle.
+- **Importance** : suit l'événement. Critique = mot-clé critique dans le titre (zero-day, actively exploited…) ou CVE présente dans CISA KEV. Élevée = priorité ≥ 0,75, CVSS ≥ 9 ou EPSS ≥ 50 %. Un média de confiance ne rend plus un article « élevé » à lui seul. Le modèle peut au plus monter un article normal à « élevé », jamais à « critique ».
+- **Filtres** : podcasts, webinaires, newsletters et récapitulatifs écartés avant scoring. Le verdict « hors sujet » de l'IA s'applique aussi aux articles critiques (sauf CVE dans KEV et flux importés). Images génériques de site (logos, cartes de partage par défaut) filtrées.
+- **Regroupement** : `StoryKeys` (CVE, entités du titre, marqueur d'incident). Deux articles de flux différents sont un même sujet s'ils partagent une CVE, deux entités, une entité et un incident, ou un bigramme distinctif. Un sujet déjà posté dans la fenêtre n'est pas renvoyé : le message d'origine est édité (PATCH) pour ajouter la nouvelle source.
 
 ## 5. Pipeline d'un cycle (M1)
 
@@ -257,7 +254,9 @@ config → feeds éligibles (enabled, next_fetch_at <= now)
   → anti-flood / max_age filter
   → dedup (dedup_hashes SHA-256(url canonique) ; similarité titre vs seen_articles 90j)
   → scorer (confiance source, fraîcheté, mots-clés thème **dans le titre** ; critical_keywords → critical)
-  → cap par flux/cycle + digest (Ollama optionnel : résumé + traduction ; fallback extractif)
+  → regroupement par StoryKeys + fusion avec les sujets déjà postés (édition du message)
+  → faits CVE (CVSS, CISA KEV, EPSS) → importance
+  → cap par salon/cycle + digest IA (filtre hors sujet avant l'image ; fallback extractif)
   → renderer (embed structuré TL;DR/points/impact, couleurs par importance)
   → discord client (pending → API → sent ; rate limits 429/backoff)
   → store (deliveries, seen_articles, scheduler_state)
@@ -315,7 +314,7 @@ Le jalon 1 est plus lourd qu'annoncé initialement : la vérification réelle de
 
 **Jalons 1–4 implémentés :**
 
-- `engine` : fetcher SSRF, parser feed-rs, dedup URL+titre, store SQLite+migrations+rétention, scorer (avec `reasons` pour l'explication du score), renderer embeds (templates + digest structuré TL;DR/points/clés), client Discord REST/webhook avec 429, pipeline avec anti-flood, isolation des erreurs, digests daily/weekly (canaux non-realtime), digest IA optionnel via Ollama (`gemma3:1b` ≤ 1200 Mo, fallback extractif), logs avec redaction.
+- `engine` : fetcher SSRF, parser feed-rs, dedup URL + clés de sujet (CVE, entités), store SQLite + migrations transactionnelles + rétention, scorer (avec `reasons`), faits CVE (`intel.rs` : CVSS, CISA KEV, EPSS), renderer embeds (résumé FR, « Pourquoi c'est grave ? », ligne de faits, pied « Source • Risque · Pertinence »), client Discord REST/webhook avec 429 et édition de message, pipeline avec anti-flood, aperçu sans écriture, fusion inter-cycles, digests daily/weekly, digest IA multi-fournisseur (fallback extractif), logs avec redaction.
 - `cli` : `run-cycle`, `import-catalog`, `verify-catalog`, `send-test`.
 - `src-tauri` : commandes IPC (config, thèmes, flux, salons, Discord token/guildes/rôles, provisioning idempotent, cycles, historique, diagnostic, autostart), scheduler thread avec reprise après veille, tray icon, `tauri-plugin-single-instance`, keyring pour le token (session-only si trousseau absent).
 - `src/` : frontend React + Tailwind v4 — onboarding, thèmes, flux, Discord, salons (édition complète : mode, template, score min, âge max, heure digest, rôle ping), historique, réglages (moteur, Ollama, autostart, export diagnostic). i18n fr/en prêt (fr actif).

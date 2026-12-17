@@ -16,10 +16,16 @@ retention_days = 90
 # Fenêtre anti-doublons : un même sujet n'est pas renvoyé pendant 7 jours.
 dedup_window_hours = 168
 language = "fr"
-# Petit modèle IA embarqué (gemma3 1B, ~1 Go, vérifié par SHA-256) : il écrit
-# les résumés en français et écarte les articles hors sujet. Si le modèle ne
-# répond pas, Specula envoie un résumé simple tiré du flux.
+# IA : GitHub Models (gratuit, authentifié par le GITHUB_TOKEN du workflow,
+# permission `models: read`). Elle écrit le résumé en français, la section
+# « Pourquoi c'est grave ? » et écarte les podcasts et articles hors sujet.
+# Quota du palier gratuit : ~150 requêtes par jour pour gpt-4o-mini, d'où
+# le plafond par cycle (24 cycles x 6 = 144). Si l'IA ne répond pas,
+# Specula envoie un résumé tiré du flux (phrases complètes uniquement).
 ollama_enabled = true
+llm_provider = "github-models"
+llm_model = "openai/gpt-4o-mini"
+llm_max_calls_per_cycle = 6
 
 [discord]
 # La destination vient des secrets GitHub (bot ou webhook), pas d'ici.

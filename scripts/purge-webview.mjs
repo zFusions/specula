@@ -4,7 +4,7 @@ import process from "node:process";
 
 const local = process.env.LOCALAPPDATA;
 if (!local) {
-  console.log("LOCALAPPDATA introuvable — rien à purger.");
+  console.log("LOCALAPPDATA introuvable : rien à purger.");
   process.exit(0);
 }
 

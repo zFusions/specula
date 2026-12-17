@@ -7,6 +7,12 @@ name: specula-watch
 #   - Mode bot (un salon par thème + top de la semaine) :
 #       SPECULA_BOT_TOKEN et SPECULA_GUILD_ID
 #   - Mode webhook (un seul salon) : SPECULA_WEBHOOK_URL
+# L'IA (GitHub Models) n'a besoin d'aucun secret : le GITHUB_TOKEN du job
+# suffit grâce à la permission `models: read`.
+#
+# Attention : GitHub désactive les workflows planifiés d'un dépôt public
+# sans activité depuis 60 jours. Un e-mail prévient avant ; il suffit alors
+# de réactiver le workflow dans l'onglet Actions.
 
 on:
   schedule:
@@ -17,6 +23,7 @@ on:
 # Actions, plus dans l'historique git.
 permissions:
   contents: read
+  models: read
 
 # Deux cycles en parallèle pourraient envoyer le même article deux fois.
 concurrency:
@@ -29,19 +36,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-
-      # Modèle IA local (~1 Go), téléchargé une seule fois puis gardé en cache.
-      - name: Cache local model
-        uses: actions/cache@v4
-        with:
-          path: xdg-data/specula/models
-          key: specula-model-${{ hashFiles('engine/src/local_llm.rs') }}
-          restore-keys: specula-model-
 
       # Dernier état connu. Sans cache (premier lancement ou cache expiré),
       # le premier cycle marque les articles comme vus sans rien envoyer.
@@ -51,13 +52,15 @@ jobs:
           path: hosted/state
           key: specula-state-${{ github.run_id }}
           restore-keys: specula-state-
+      # Les anciennes entrées specula-state-* (quelques Mo) sont évincées
+      # automatiquement par GitHub après 7 jours sans accès.
 
       - name: Build CLI
         run: cargo build --release -p specula-cli
 
       - name: Run one watch cycle
         env:
-          XDG_DATA_HOME: ${{ github.workspace }}/xdg-data
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPECULA_WEBHOOK_URL: ${{ secrets.SPECULA_WEBHOOK_URL }}
           SPECULA_BOT_TOKEN: ${{ secrets.SPECULA_BOT_TOKEN }}
           SPECULA_GUILD_ID: ${{ secrets.SPECULA_GUILD_ID }}
@@ -70,6 +73,9 @@ jobs:
             --prefs hosted/watch_preferences.json)
           if [ -n "$SPECULA_BOT_TOKEN" ] && [ -n "$SPECULA_GUILD_ID" ]; then
             args+=(--provision)
+            if [ -n "$SPECULA_WEBHOOK_URL" ]; then
+              echo "::notice::Bot et webhook configurés : seul le bot est utilisé."
+            fi
           elif [ -z "$SPECULA_WEBHOOK_URL" ]; then
             echo "::error::Aucun secret Discord. Ajoute SPECULA_BOT_TOKEN + SPECULA_GUILD_ID, ou SPECULA_WEBHOOK_URL."
             exit 1

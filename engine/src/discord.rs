@@ -23,6 +23,9 @@ pub struct DiscordClient {
     http: HttpClient,
     base_url: String,
     token: String,
+    /// Webhook target: every channel message goes to this webhook instead
+    /// of the bot API (single-channel hosted mode).
+    webhook: Option<String>,
 }
 
 #[derive(Debug)]
@@ -46,6 +49,7 @@ impl DiscordClient {
             http: HttpClient::new(allow_private)?,
             base_url: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
+            webhook: None,
         })
     }
 
@@ -273,6 +277,14 @@ impl DiscordClient {
         payload: &DiscordPayload,
     ) -> EngineResult<SentMessage> {
         let body = payload_json(payload);
+        if let Some(hook) = &self.webhook {
+            let url = webhook_wait_url(hook);
+            let v = self.request_url("POST", &url, Some(&body), false)?;
+            return Ok(SentMessage {
+                id: v["id"].as_str().unwrap_or_default().to_string(),
+                channel_id: channel_id.to_string(),
+            });
+        }
         let path = format!("/channels/{channel_id}/messages");
         let v = self.request("POST", &path, Some(&body))?;
         Ok(SentMessage {
@@ -322,13 +334,62 @@ impl DiscordClient {
             http: HttpClient::new(allow_private)?,
             base_url: DISCORD_API.to_string(),
             token: String::new(),
+            webhook: None,
         })
+    }
+
+    /// Delivery client bound to one webhook: `send_channel_message` and
+    /// `edit_channel_message` ignore the channel id and use the webhook, so
+    /// the pipeline keeps its delivery bookkeeping (dedup, retries, merges).
+    /// Only https://discord.com/api/webhooks/… URLs are accepted, unless
+    /// `allow_private` (local mock tests).
+    pub fn for_webhook_target(webhook_url: &str, allow_private: bool) -> EngineResult<Self> {
+        if !allow_private && !is_discord_webhook_url(webhook_url) {
+            return Err(EngineError::Config(
+                "URL de webhook invalide (attendu https://discord.com/api/webhooks/...)".into(),
+            ));
+        }
+        let mut c = Self::for_webhook(allow_private)?;
+        c.webhook = Some(webhook_url.trim_end_matches('/').to_string());
+        Ok(c)
+    }
+
+    pub fn is_webhook(&self) -> bool {
+        self.webhook.is_some()
+    }
+
+    /// Replace the content of a message the app posted earlier (used to add
+    /// "Aussi couvert par" when another outlet covers the same story).
+    pub fn edit_channel_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        body: &Value,
+    ) -> EngineResult<()> {
+        match &self.webhook {
+            Some(hook) => {
+                let base = hook.split('?').next().unwrap_or(hook);
+                if !message_id.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(EngineError::Config("message id invalide".into()));
+                }
+                let url = format!("{base}/messages/{message_id}");
+                self.request_url("PATCH", &url, Some(body), false)?;
+            }
+            None => {
+                self.request(
+                    "PATCH",
+                    &format!("/channels/{channel_id}/messages/{message_id}"),
+                    Some(body),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Send a pre-built JSON payload (Value) to a webhook. Used by the CLI
     /// for webhook-only delivery before guild channels exist.
     pub fn send_webhook_value(&self, webhook_url: &str, body: &Value) -> EngineResult<SentMessage> {
-        let _guard = SEND_GATE.lock().unwrap();
+        let _guard = SEND_GATE.lock().unwrap_or_else(|e| e.into_inner());
         // Webhook endpoints carry their own secret in the URL — no bot auth.
         // wait=true makes Discord return the created message (id for deliveries).
         let url = webhook_wait_url(webhook_url);
@@ -347,7 +408,7 @@ impl DiscordClient {
         payload: &DiscordPayload,
     ) -> EngineResult<SentMessage> {
         let body = payload_json(payload);
-        let _guard = SEND_GATE.lock().unwrap();
+        let _guard = SEND_GATE.lock().unwrap_or_else(|e| e.into_inner());
         let url = webhook_wait_url(webhook_url);
         let resp = self.http.post_json_raw(&url, &body, None)?;
         handle_response(resp, &url).map(|v| SentMessage {
@@ -359,12 +420,37 @@ impl DiscordClient {
     // ---------- internals ----------
 
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> EngineResult<Value> {
+        if self.webhook.is_some() {
+            return Err(EngineError::Other(
+                "operation not available in webhook mode".into(),
+            ));
+        }
+        // Production API: every id in the path must be a snowflake, so a
+        // crafted id ("../", "?") can never reach another endpoint with the
+        // bot token.
+        if self.base_url == DISCORD_API {
+            validate_api_path(path)?;
+        }
         let url = format!("{}{path}", self.base_url);
-        let _guard = SEND_GATE.lock().unwrap();
+        self.request_url(method, &url, body, true)
+    }
+
+    fn request_url(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+        bot_auth: bool,
+    ) -> EngineResult<Value> {
+        let url = url.to_string();
+        let _guard = SEND_GATE.lock().unwrap_or_else(|e| e.into_inner());
         for attempt in 0..MAX_RETRIES {
-            let resp = self
-                .http
-                .request_json(method, &url, body, Some(&self.token))?;
+            let token = if bot_auth {
+                Some(self.token.as_str())
+            } else {
+                None
+            };
+            let resp = self.http.request_json(method, &url, body, token)?;
             match classify(resp, &url, attempt)? {
                 Ok(v) => return Ok(v),
                 Err(wait) => {
@@ -378,6 +464,51 @@ impl DiscordClient {
             body: "rate limit retries exhausted".to_string(),
         })
     }
+}
+
+/// Ids in API paths are snowflakes (17-20 digits). `@me` is allowed.
+fn validate_api_path(path: &str) -> EngineResult<()> {
+    let path = path.split('?').next().unwrap_or(path);
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segs.iter().enumerate() {
+        if *seg == ".." || seg.contains('%') && i > 0 && segs[i - 1] != "reactions" {
+            return Err(EngineError::Config(format!(
+                "chemin Discord invalide: {path}"
+            )));
+        }
+        if i == 0 {
+            continue;
+        }
+        let prev = segs[i - 1];
+        if matches!(
+            prev,
+            "channels" | "guilds" | "messages" | "roles" | "users" | "members"
+        ) && *seg != "@me"
+            && !is_snowflake(seg)
+        {
+            return Err(EngineError::Config(format!(
+                "identifiant Discord invalide: {seg}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 17-20 ASCII digits.
+pub fn is_snowflake(s: &str) -> bool {
+    (17..=20).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_discord_webhook_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    u.scheme() == "https"
+        && matches!(
+            u.host_str(),
+            Some("discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com")
+        )
+        && u.path().starts_with("/api/webhooks/")
 }
 
 /// Discord channel names: lowercase, spaces → dashes, limited charset.

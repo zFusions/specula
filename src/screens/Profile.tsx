@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { RotateCcw, Sparkles } from "lucide-react";
 import { useT } from "../i18n";
-import { api, type ProfileDocuments, type ProfileRevision, type WatchPreferences } from "../lib/ipc";
+import { api, errorMessage, type ProfileDocuments, type ProfileRevision, type WatchPreferences } from "../lib/ipc";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 
@@ -118,7 +118,7 @@ export default function Profile({ onRedoProfile }: { onRedoProfile: () => Promis
     }
   };
 
-  useEffect(() => { void refresh().catch(() => setError(t.common.error)); }, []);
+  useEffect(() => { void refresh().catch((e) => setError(errorMessage(e))); }, []);
 
   const saveNotesAndKeywords = async () => {
     if (!preferences) return;
@@ -132,7 +132,7 @@ export default function Profile({ onRedoProfile }: { onRedoProfile: () => Promis
       window.setTimeout(() => setSaved(false), 2000);
       try { const docs = await api.generateProfileDocuments(); setDocuments(docs); setDocsFailed(false); } catch { setDocsFailed(true); }
       setRevisions(await api.profileRevisions());
-    } catch (reason) { setError(String(reason)); }
+    } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(null); }
   };
 
@@ -153,15 +153,22 @@ export default function Profile({ onRedoProfile }: { onRedoProfile: () => Promis
     a.href = url;
     a.download = "watch_preferences.json";
     a.click();
-    URL.revokeObjectURL(url);
+    // Révocation différée : une révocation immédiate peut annuler le
+    // téléchargement dans WebView2.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const restore = async (id: number) => {
     setBusy("restore"); setError(null);
     try {
-      setPreferences(await api.restoreProfileRevision(id));
+      const restored = await api.restoreProfileRevision(id);
+      setPreferences(restored);
+      // Les brouillons affichés doivent refléter la version restaurée.
+      setNotesDraft(restored.notes ?? "");
+      setKeywordsDraft(restored.keywords.join(", "));
+      setSaved(false);
       setRevisions(await api.profileRevisions());
-    } catch (reason) { setError(String(reason)); }
+    } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(null); }
   };
 
