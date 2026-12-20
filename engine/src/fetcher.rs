@@ -21,6 +21,13 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "; +https://github.com/zFusions/specula)"
 );
+// Discord's edge (Cloudflare) rejects the feed-reader UA above with
+// 403 / code 40333; the API expects an honest bot agent instead.
+const DISCORD_USER_AGENT: &str = concat!(
+    "DiscordBot (https://github.com/zFusions/specula, ",
+    env!("CARGO_PKG_VERSION"),
+    ")"
+);
 
 #[derive(Debug)]
 pub enum FetchResult {
@@ -257,6 +264,9 @@ impl HttpClient {
             // Discord expects `Authorization: Bot <token>` — not Bearer auth.
             req = req.header(reqwest::header::AUTHORIZATION, format!("Bot {token}"));
         }
+        if is_discord_url(url) {
+            req = req.header(reqwest::header::USER_AGENT, DISCORD_USER_AGENT);
+        }
         if let Some(b) = body {
             req = req.json(b);
         }
@@ -322,6 +332,9 @@ impl HttpClient {
     ) -> EngineResult<reqwest::blocking::Response> {
         self.check_url(url)?;
         let mut req = self.inner.post(url).json(body);
+        if is_discord_url(url) {
+            req = req.header(reqwest::header::USER_AGENT, DISCORD_USER_AGENT);
+        }
         if let Some(token) = bearer {
             req = req.header(reqwest::header::AUTHORIZATION, token);
         }
@@ -444,6 +457,18 @@ impl HttpClient {
             charset,
         })
     }
+}
+
+/// Discord hosts (api, webhooks, canary/ptb) get the bot UA — Cloudflare
+/// blocks the feed-reader UA there with 40333.
+fn is_discord_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    matches!(
+        u.host_str(),
+        Some("discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com")
+    )
 }
 
 /// Decode bytes to a UTF-8 string. Charset precedence: HTTP Content-Type
