@@ -58,3 +58,23 @@ fn import_creates_new_feed_once_and_never_rewrites_existing_one() {
     assert_eq!(second.skipped_existing, 1);
     assert_eq!(store.all_feeds().unwrap().len(), 1);
 }
+
+#[test]
+fn dropped_catalog_feeds_are_disabled_but_user_imports_stay() {
+    let store = Store::open_in_memory().unwrap();
+    for id in ["import-ai", "import-0123456789abcdef", "kept"] {
+        store
+            .upsert_feed(&specula_engine::catalog::FeedDef {
+                id: id.into(),
+                name: id.into(),
+                feed_url: format!("https://ex.com/{id}"),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(store.disable_catalog_feeds_except(&["kept"]).unwrap(), 1);
+    let feeds = store.all_feeds().unwrap();
+    let off: Vec<_> = feeds.iter().filter(|f| !f.enabled).collect();
+    assert_eq!(off.len(), 1);
+    assert_eq!(off[0].id, "import-ai");
+}

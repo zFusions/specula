@@ -458,8 +458,11 @@ impl Store {
     /// the catalog). User-imported feeds (`import-` ids) are never touched.
     pub fn disable_catalog_feeds_except(&self, keep: &[&str]) -> EngineResult<usize> {
         let conn = self.lock();
-        let mut stmt =
-            conn.prepare("SELECT id FROM feeds WHERE enabled = 1 AND id NOT LIKE 'import-%'")?;
+        // "import-ai" was a catalog feed whose id looked user-imported.
+        let mut stmt = conn.prepare(
+            "SELECT id FROM feeds WHERE enabled = 1
+               AND (id NOT LIKE 'import-%' OR id = 'import-ai')",
+        )?;
         let ids: Vec<String> = stmt
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
