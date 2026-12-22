@@ -125,6 +125,9 @@ impl Drop for MockServer {
 }
 
 fn handle_conn(stream: TcpStream, requests: Arc<Mutex<Vec<RecordedRequest>>>, handler: Handler) {
+    // On Windows an accepted socket inherits the listener's non-blocking mode:
+    // a request that had not arrived yet looked like a closed connection.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,

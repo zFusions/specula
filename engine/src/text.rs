@@ -157,6 +157,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         current.push(ch);
         if matches!(ch, '.' | '!' | '?' | '…')
             && chars.peek().is_none_or(|next| next.is_whitespace())
+            && !(ch == '.' && ends_with_abbreviation(&current))
         {
             let s = current.trim();
             if !s.is_empty() {
@@ -170,6 +171,32 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         out.push(s.to_string());
     }
     out
+}
+
+/// "confirmed Dec." / "U.S." / "Acme Inc." / "J. Smith": a period that does
+/// not end the sentence.
+fn ends_with_abbreviation(current: &str) -> bool {
+    let word = current
+        .trim_end_matches('.')
+        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or("");
+    if word.is_empty() {
+        return false;
+    }
+    // Initials and dotted acronyms: "J.", "U.S", "e.g".
+    if word.chars().count() == 1 && word.chars().all(char::is_uppercase) {
+        return true;
+    }
+    if word.contains('.') && word.split('.').all(|p| p.chars().count() <= 2) {
+        return true;
+    }
+    const ABBREV: &[&str] = &[
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mr",
+        "mrs", "ms", "dr", "prof", "inc", "corp", "ltd", "co", "no", "vs", "st", "jr", "sr",
+        "approx", "dept", "gov", "gen", "sen", "rep", "fig", "mt",
+    ];
+    ABBREV.contains(&word.to_lowercase().as_str())
 }
 
 /// Truncate to `max_chars` on a char boundary, appending `suffix` if cut.
@@ -186,6 +213,16 @@ pub fn truncate_chars(input: &str, max_chars: usize, suffix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abbreviations_do_not_end_sentences() {
+        let s = split_sentences(
+            "The district confirmed Dec. 18 that data was stolen. The U.S. agency said Acme Inc. was hit. Next one!",
+        );
+        assert_eq!(s.len(), 3, "{s:?}");
+        assert!(s[0].ends_with("stolen."));
+        assert!(s[1].contains("Acme Inc. was hit."));
+    }
 
     #[test]
     fn strips_tags_and_entities() {

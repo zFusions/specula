@@ -204,6 +204,27 @@ pub fn apply_threat_facts(s: &mut ScoredArticle, facts: &crate::intel::ThreatFac
     }
 }
 
+/// Raise (never lower) importance from facts stated by the article: breach
+/// size, sensitive data, flaw already exploited, ransomware.
+pub fn apply_signals(s: &mut ScoredArticle, signals: &crate::signals::ArticleSignals) {
+    use crate::signals::Severity;
+    match signals.severity() {
+        Some(Severity::Critical) => {
+            s.importance = Importance::Critical;
+            s.priority_score = 1.0;
+        }
+        Some(Severity::High) => {
+            if s.importance == Importance::Normal {
+                s.importance = Importance::High;
+            }
+            s.priority_score = s.priority_score.max(0.8);
+        }
+        None => return,
+    }
+    s.reasons
+        .push("gravité tirée des faits de l'article".into());
+}
+
 fn keyword_scores(article: &Article, theme: &ThemeProfile) -> (f64, bool, Vec<String>, usize) {
     let title = normalize_title(&article.title);
     let haystack = normalize_title(&format!(

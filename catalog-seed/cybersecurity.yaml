@@ -144,17 +144,6 @@ feeds:
     avg_publish_frequency_hours: 168
     last_verified_at: "2026-11-17"
 
-  - id: risky-biz
-    name: "Risky Business"
-    feed_url: "https://risky.biz/rss.xml"
-    site_url: "https://risky.biz"
-    language: "en"
-    themes: ["cybersecurity"]
-    # Surtout des épisodes de podcast (filtrés) : confiance moyenne.
-    source_type: media
-    trust_level: 2
-    avg_publish_frequency_hours: 24
-    last_verified_at: "2026-11-27"
   - id: sans-isc
     name: "SANS Internet Storm Center"
     feed_url: "https://isc.sans.edu/rssfeed.xml"
@@ -202,8 +191,9 @@ feeds:
     last_verified_at: "2026-12-06"
 
   - id: cert-fr
+    # Alertes seulement : le flux global noie les urgences sous les avis.
     name: "CERT-FR (ANSSI)"
-    feed_url: "https://www.cert.ssi.gouv.fr/feed/"
+    feed_url: "https://www.cert.ssi.gouv.fr/alerte/feed/"
     site_url: "https://www.cert.ssi.gouv.fr"
     language: "fr"
     themes: ["cybersecurity"]
@@ -233,3 +223,14 @@ feeds:
     trust_level: 2
     avg_publish_frequency_hours: 12
     last_verified_at: "2026-12-13"
+
+  - id: lemondeinformatique-securite
+    name: "Le Monde Informatique"
+    feed_url: "https://www.lemondeinformatique.fr/flux-rss/thematique/securite/rss.xml"
+    site_url: "https://www.lemondeinformatique.fr"
+    language: "fr"
+    themes: ["cybersecurity"]
+    source_type: media
+    trust_level: 2
+    avg_publish_frequency_hours: 12
+    last_verified_at: "2026-12-22"

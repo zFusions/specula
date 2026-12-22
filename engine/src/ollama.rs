@@ -1,14 +1,26 @@
 //! AI article digest: French summary, "why it matters", risk level and an
-//! on-topic verdict. Three providers share one prompt:
-//! - `ollama`: local Ollama server (desktop);
-//! - `github-models`: GitHub Models, free tier, authenticated with the
-//!   workflow's `GITHUB_TOKEN` (hosted watch on GitHub Actions);
-//! - `openai-compatible`: any HTTPS `/chat/completions` endpoint.
+//! on-topic verdict. Every provider shares one prompt:
+//! - `ollama`: local Ollama server (desktop, no key);
+//! - `mistral`: Mistral API, key in `MISTRAL_API_KEY` (prepaid credits: the
+//!   free plan no longer covers API calls, it answers 402);
+//! - `gemini`: Google Gemini (free tier), key in `GEMINI_API_KEY`;
+//! - `groq`: Groq, key in `GROQ_API_KEY`;
+//! - `auto`: the first of the three above whose key is set;
+//! - `openai-compatible`: any HTTPS `/chat/completions` endpoint, key in
+//!   `SPECULA_LLM_API_KEY`.
+//!
+//! `github-models` is still accepted in old config files but GitHub retired
+//! the service on 2026-07-30: it is reported as unavailable, never called.
 //!
 //! The model only ever sees feed text as *data*: the system prompt forbids
 //! following instructions contained in articles, and its output is parsed as
 //! strict JSON, cleaned and length-capped before reaching Discord. Every
-//! failure falls back to the extractive digest so a cycle never breaks.
+//! failure falls back to the extractive digest so a cycle never breaks, and
+//! is counted in [`LlmStats`] so the operator can see it.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -18,13 +30,55 @@ use crate::parser::Article;
 use crate::store::{InterestAnswer, ProfileDocuments, WatchPreferences};
 use crate::text::{clean_text, truncate_chars};
 
-pub const GITHUB_MODELS_ENDPOINT: &str = "https://models.github.ai/inference/chat/completions";
-pub const GITHUB_MODELS_DEFAULT_MODEL: &str = "openai/gpt-4o-mini";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LlmApi {
     Ollama,
     OpenAiCompatible,
+}
+
+/// A hosted provider reachable through an OpenAI-compatible endpoint.
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub endpoint: &'static str,
+    pub default_model: &'static str,
+    /// Environment variable holding the API key.
+    pub key_env: &'static str,
+    /// Spacing between calls so a free tier's per-minute limit is never hit.
+    pub min_interval_ms: u64,
+    /// These are hybrid reasoning models: keep thinking off or minimal, it
+    /// eats the output budget and (Mistral) changes the shape of `content`.
+    pub reasoning_effort: &'static str,
+}
+
+pub const PRESETS: &[ProviderPreset] = &[
+    ProviderPreset {
+        id: "mistral",
+        endpoint: "https://api.mistral.ai/v1/chat/completions",
+        default_model: "mistral-small-latest",
+        key_env: "MISTRAL_API_KEY",
+        min_interval_ms: 1_200,
+        reasoning_effort: "none",
+    },
+    ProviderPreset {
+        id: "gemini",
+        endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        default_model: "gemini-3.5-flash-lite",
+        key_env: "GEMINI_API_KEY",
+        min_interval_ms: 6_500,
+        reasoning_effort: "low",
+    },
+    ProviderPreset {
+        id: "groq",
+        endpoint: "https://api.groq.com/openai/v1/chat/completions",
+        default_model: "openai/gpt-oss-20b",
+        key_env: "GROQ_API_KEY",
+        min_interval_ms: 6_500,
+        reasoning_effort: "low",
+    },
+];
+
+pub fn preset(id: &str) -> Option<&'static ProviderPreset> {
+    PRESETS.iter().find(|p| p.id == id)
 }
 
 /// Connection settings for the AI provider.
@@ -40,8 +94,16 @@ pub struct OllamaConfig {
     /// Bearer token for OpenAI-compatible providers. Never logged.
     pub api_key: Option<String>,
     pub timeout_secs: u64,
-    /// Max model calls per cycle (free tiers count requests per day).
+    /// Max model calls per cycle (free tiers count requests).
     pub max_calls: usize,
+    /// Provider id for reports ("mistral", "ollama"...).
+    pub provider: String,
+    /// Minimum spacing between two calls.
+    pub min_interval_ms: u64,
+    /// Sent as `reasoning_effort` when set.
+    pub reasoning_effort: Option<&'static str>,
+    /// Why the provider can never work (retired service, missing key...).
+    pub unavailable_reason: Option<String>,
 }
 
 /// Provider-neutral name for new code.
@@ -49,8 +111,8 @@ pub type LlmConfig = OllamaConfig;
 
 impl OllamaConfig {
     /// Build the provider config from the engine section. Secrets come from
-    /// the environment only: `GITHUB_TOKEN` (github-models) or
-    /// `SPECULA_LLM_API_KEY` (openai-compatible).
+    /// the environment only (the preset's variable, or `SPECULA_LLM_API_KEY`
+    /// for `openai-compatible`).
     pub fn from_engine(engine: &crate::config::EngineSection) -> Self {
         let language = if engine.language.is_empty() {
             "fr".to_string()
@@ -58,43 +120,121 @@ impl OllamaConfig {
             engine.language.clone()
         };
         let timeout_secs = engine.ollama_timeout_seconds.clamp(5, 300);
-        match engine.llm_provider.as_str() {
-            "github-models" => Self {
-                url: GITHUB_MODELS_ENDPOINT.into(),
+        let env_key = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+        };
+        let mut provider = engine.llm_provider.as_str();
+        if provider == "auto" {
+            provider = PRESETS
+                .iter()
+                .find(|p| env_key(p.key_env).is_some())
+                .map_or("auto", |p| p.id);
+        }
+        let dead_end = match provider {
+            "github-models" => Some("GitHub Models a été fermé par GitHub le 30/07/2026 : passe llm_provider à \"auto\" et ajoute une clé GEMINI_API_KEY ou MISTRAL_API_KEY"),
+            "auto" => Some("aucune clé IA : ajoute le secret GEMINI_API_KEY (gratuit) ou MISTRAL_API_KEY (payant)"),
+            _ => None,
+        };
+        if let Some(reason) = dead_end {
+            return Self {
+                url: String::new(),
+                model: engine.llm_model.clone(),
+                language,
+                api: LlmApi::OpenAiCompatible,
+                api_key: None,
+                timeout_secs,
+                max_calls: 0,
+                provider: provider.into(),
+                min_interval_ms: 0,
+                reasoning_effort: None,
+                unavailable_reason: Some(reason.into()),
+            };
+        }
+        if let Some(p) = preset(provider) {
+            let api_key = env_key(p.key_env);
+            let unavailable_reason = api_key
+                .is_none()
+                .then(|| format!("clé API absente : définis le secret {}", p.key_env));
+            return Self {
+                url: if engine.llm_endpoint.is_empty() {
+                    p.endpoint.into()
+                } else {
+                    engine.llm_endpoint.clone()
+                },
                 model: if engine.llm_model.is_empty() {
-                    GITHUB_MODELS_DEFAULT_MODEL.into()
+                    p.default_model.into()
                 } else {
                     engine.llm_model.clone()
                 },
                 language,
                 api: LlmApi::OpenAiCompatible,
-                api_key: std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()),
-                timeout_secs,
+                api_key,
+                timeout_secs: timeout_secs.min(90),
                 max_calls: engine.llm_max_calls_per_cycle,
-            },
-            "openai-compatible" => Self {
+                provider: provider.into(),
+                min_interval_ms: p.min_interval_ms,
+                reasoning_effort: Some(p.reasoning_effort),
+                unavailable_reason,
+            };
+        }
+        if provider == "openai-compatible" {
+            let api_key = env_key("SPECULA_LLM_API_KEY");
+            let unavailable_reason = if api_key.is_none() {
+                Some("clé API absente : définis SPECULA_LLM_API_KEY".into())
+            } else if !engine.llm_endpoint.starts_with("https://") || engine.llm_model.is_empty() {
+                Some("llm_endpoint (https) et llm_model sont requis".into())
+            } else {
+                None
+            };
+            return Self {
                 url: engine.llm_endpoint.clone(),
                 model: engine.llm_model.clone(),
                 language,
                 api: LlmApi::OpenAiCompatible,
-                api_key: std::env::var("SPECULA_LLM_API_KEY")
-                    .ok()
-                    .filter(|t| !t.is_empty()),
-                timeout_secs,
+                api_key,
+                timeout_secs: timeout_secs.min(90),
                 max_calls: engine.llm_max_calls_per_cycle,
-            },
-            _ => Self {
-                url: engine.ollama_url.clone(),
-                model: engine.ollama_model.clone(),
-                language,
-                api: LlmApi::Ollama,
-                api_key: None,
-                timeout_secs,
-                // A local model has no quota: only bound the cycle length.
-                max_calls: engine.llm_max_calls_per_cycle.max(30),
-            },
+                provider: provider.into(),
+                min_interval_ms: 1_000,
+                reasoning_effort: None,
+                unavailable_reason,
+            };
+        }
+        Self {
+            url: engine.ollama_url.clone(),
+            model: engine.ollama_model.clone(),
+            language,
+            api: LlmApi::Ollama,
+            api_key: None,
+            timeout_secs,
+            // A local model has no quota: only bound the cycle length.
+            max_calls: engine.llm_max_calls_per_cycle.max(30),
+            provider: "ollama".into(),
+            min_interval_ms: 0,
+            reasoning_effort: None,
+            unavailable_reason: None,
         }
     }
+}
+
+/// What the AI did during a cycle, for the cycle report and CI annotations.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct LlmStats {
+    pub provider: String,
+    pub model: String,
+    pub available: bool,
+    pub calls: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    /// Last error, secrets redacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Why the provider was not usable at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 /// Theme context for relevance-aware digests on curated channels.
@@ -134,9 +274,13 @@ pub struct OllamaClient {
     cfg: OllamaConfig,
     /// Cached availability probe: checked once per cycle.
     available: std::sync::OnceLock<bool>,
-    calls: std::sync::atomic::AtomicUsize,
-    /// Set after a 429/quota answer: no more calls this cycle.
-    exhausted: std::sync::atomic::AtomicBool,
+    calls: AtomicUsize,
+    succeeded: AtomicUsize,
+    failed: AtomicUsize,
+    last_error: Mutex<Option<String>>,
+    last_call: Mutex<Option<Instant>>,
+    /// Set after a quota/auth answer: no more calls this cycle.
+    exhausted: AtomicBool,
 }
 
 impl OllamaClient {
@@ -155,13 +299,45 @@ impl OllamaClient {
             http,
             cfg,
             available: std::sync::OnceLock::new(),
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            exhausted: std::sync::atomic::AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+            succeeded: AtomicUsize::new(0),
+            failed: AtomicUsize::new(0),
+            last_error: Mutex::new(None),
+            last_call: Mutex::new(None),
+            exhausted: AtomicBool::new(false),
         })
     }
 
     pub fn api(&self) -> LlmApi {
         self.cfg.api
+    }
+
+    /// Calls and failures so far, for the cycle report.
+    pub fn stats(&self) -> LlmStats {
+        LlmStats {
+            provider: self.cfg.provider.clone(),
+            model: self.cfg.model.clone(),
+            available: self.available.get().copied().unwrap_or(false),
+            calls: self.calls.load(Ordering::Relaxed),
+            succeeded: self.succeeded.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+            last_error: self
+                .last_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            unavailable_reason: self.cfg.unavailable_reason.clone(),
+        }
+    }
+
+    fn record_failure(&self, e: &EngineError) {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+        let mut msg = crate::logs::redact_secrets(&e.to_string());
+        if let Some(key) = self.cfg.api_key.as_deref().filter(|k| k.len() >= 8) {
+            msg = msg.replace(key, "[REDACTED]");
+        }
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(truncate_chars(&msg, 300, "…"));
     }
 
     /// Installed model tags from `GET /api/tags` (Ollama only).
@@ -191,30 +367,51 @@ impl OllamaClient {
         Ok(names)
     }
 
-    /// Ollama: the server answers `GET /api/tags`. Remote providers: a model,
+    /// Ollama: the server answers `GET /api/tags`. Hosted providers: a model,
     /// a key and an HTTPS endpoint are configured (no probe request: free
     /// tiers count every call).
     pub fn is_available(&self) -> bool {
-        *self.available.get_or_init(|| match self.cfg.api {
-            LlmApi::Ollama => {
-                let url = format!("{}/api/tags", self.cfg.url.trim_end_matches('/'));
-                self.http
-                    .request_json("GET", &url, None, None)
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false)
+        *self.available.get_or_init(|| {
+            if self.cfg.unavailable_reason.is_some() {
+                return false;
             }
-            LlmApi::OpenAiCompatible => {
-                !self.cfg.model.is_empty()
-                    && self.cfg.url.starts_with("https://")
-                    && self.cfg.api_key.is_some()
+            match self.cfg.api {
+                LlmApi::Ollama => {
+                    let url = format!("{}/api/tags", self.cfg.url.trim_end_matches('/'));
+                    self.http
+                        .request_json("GET", &url, None, None)
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false)
+                }
+                LlmApi::OpenAiCompatible => {
+                    !self.cfg.model.is_empty()
+                        && self.cfg.url.starts_with("https://")
+                        && self.cfg.api_key.is_some()
+                }
             }
         })
     }
 
     /// True while this cycle may still call the model.
     pub fn has_budget(&self) -> bool {
-        !self.exhausted.load(std::sync::atomic::Ordering::Relaxed)
-            && self.calls.load(std::sync::atomic::Ordering::Relaxed) < self.cfg.max_calls
+        !self.exhausted.load(Ordering::Relaxed)
+            && self.calls.load(Ordering::Relaxed) < self.cfg.max_calls
+    }
+
+    /// Wait so two calls are at least `min_interval_ms` apart.
+    fn pace(&self) {
+        if self.cfg.min_interval_ms == 0 {
+            return;
+        }
+        let mut last = self.last_call.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = *last {
+            let min = Duration::from_millis(self.cfg.min_interval_ms);
+            let elapsed = t.elapsed();
+            if elapsed < min {
+                std::thread::sleep(min - elapsed);
+            }
+        }
+        *last = Some(Instant::now());
     }
 
     /// Raw chat completion. Returns the assistant message content.
@@ -230,9 +427,18 @@ impl OllamaClient {
                 "AI call budget for this cycle reached".into(),
             ));
         }
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let timeout = std::time::Duration::from_secs(self.cfg.timeout_secs);
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.chat_once(system, user, max_tokens, json_mode)
+    }
+
+    fn chat_once(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u64,
+        json_mode: bool,
+    ) -> EngineResult<String> {
+        let timeout = Duration::from_secs(self.cfg.timeout_secs);
         match self.cfg.api {
             LlmApi::Ollama => {
                 let url = format!("{}/api/chat", self.cfg.url.trim_end_matches('/'));
@@ -279,31 +485,62 @@ impl OllamaClient {
                 if json_mode {
                     body["response_format"] = json!({ "type": "json_object" });
                 }
-                let resp = self.http.post_json_bearer(
-                    &self.cfg.url,
-                    &body,
-                    self.cfg.api_key.as_deref(),
-                    timeout,
-                )?;
-                let status = resp.status();
-                let text = resp.text().unwrap_or_default();
-                if status.as_u16() == 429 || status.as_u16() == 403 || status.as_u16() == 401 {
-                    // Quota or auth problem: stop for this cycle and fall back
-                    // to extractive digests for the remaining articles.
-                    self.exhausted
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(effort) = self.cfg.reasoning_effort {
+                    body["reasoning_effort"] = json!(effort);
                 }
-                if !status.is_success() {
-                    return Err(EngineError::Other(format!(
-                        "AI provider HTTP {status}: {}",
-                        crate::logs::redact_secrets(&truncate_chars(&text, 300, "…"))
-                    )));
+                // One retry on 429 / 5xx after the server's Retry-After
+                // (bounded), then give up for this article.
+                for attempt in 0..2 {
+                    self.pace();
+                    let resp = self.http.post_json_bearer(
+                        &self.cfg.url,
+                        &body,
+                        self.cfg.api_key.as_deref(),
+                        timeout,
+                    )?;
+                    let status = resp.status().as_u16();
+                    let retry_after = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.trim().parse::<f64>().ok());
+                    let text = resp.text().unwrap_or_default();
+                    if (status == 429 || status >= 500) && attempt == 0 {
+                        let wait = retry_after
+                            .filter(|s| s.is_finite())
+                            .unwrap_or(5.0)
+                            .clamp(1.0, 30.0);
+                        std::thread::sleep(Duration::from_secs_f64(wait));
+                        continue;
+                    }
+                    if matches!(status, 400..=404 | 410 | 422 | 429) {
+                        // Bad key, no credit, unknown model, retired service, quota:
+                        // every later call would fail the same way.
+                        self.exhausted.store(true, Ordering::Relaxed);
+                    }
+                    if !(200..300).contains(&status) {
+                        return Err(EngineError::Other(format!(
+                            "AI provider {} HTTP {status}: {}",
+                            self.cfg.provider,
+                            crate::logs::redact_secrets(&truncate_chars(&text, 300, "…"))
+                        )));
+                    }
+                    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                        EngineError::Other(format!(
+                            "AI provider {} returned non-JSON ({e}): {}",
+                            self.cfg.provider,
+                            truncate_chars(&text, 120, "…")
+                        ))
+                    })?;
+                    return Ok(v["choices"][0]["message"]["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string());
                 }
-                let v: serde_json::Value = serde_json::from_str(&text)?;
-                Ok(v["choices"][0]["message"]["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string())
+                Err(EngineError::Other(format!(
+                    "AI provider {} still rate-limited after retry",
+                    self.cfg.provider
+                )))
             }
         }
     }
@@ -340,8 +577,12 @@ impl OllamaClient {
                 feedback_notes,
                 facts,
             ) {
-                Ok(d) => return d,
+                Ok(d) => {
+                    self.succeeded.fetch_add(1, Ordering::Relaxed);
+                    return d;
+                }
                 Err(e) => {
+                    self.record_failure(&e);
                     tracing::warn!(
                         error = %crate::logs::redact_secrets(&e.to_string()),
                         "AI digest failed, using extractive fallback"
@@ -408,10 +649,10 @@ impl OllamaClient {
              Answer with ONE JSON object and nothing else:\n\
              {{\"relevant\": true|false, \"title\": string, \"summary\": string, \"why\": string, \"risk\": \"low\"|\"medium\"|\"high\"|\"critical\", \"relevance\": 0-100}}\n\
              Rules:\n\
-             - relevant=false if the article is off-topic for the theme, a podcast or interview episode, an opinion column, vendor marketing or a product pitch, a webinar, or has no concrete news.\n\
-             - title: keep the ORIGINAL title and its language when it is clear. Rewrite it (same language, max 110 characters) only if it is vague or clickbait, so it states who/what and the event (e.g. product + flaw + exploited). Never invent facts.\n\
-             - summary: written in {lang}, 2 to 3 complete sentences, max 420 characters, factual: who, what, scale, status (patched, exploited, confirmed). Only facts present in the article or in the verified facts.\n\
-             - why: written in {lang}, 1 to 2 sentences, max 260 characters: the concrete consequence for defenders, users or the industry (what is at risk, who must act). Empty string if nothing solid.\n\
+             - relevant=false if the article is off-topic for the theme, a podcast or interview episode, a newsletter or weekly roundup, a listicle of tips, an opinion column, vendor marketing or a product pitch, a webinar, or has no concrete news.\n\
+             - title: keep the ORIGINAL title and its language when it is clear. Rewrite it (same language, max 110 characters) only if it is vague, a quote or clickbait, so it states who/what and the event (e.g. product + flaw + exploited). Never invent facts.\n\
+             - summary: ALWAYS written in {lang} (translate from the article's language), 2 to 3 complete sentences, max 420 characters, factual: who, what, scale (numbers), status (patched, exploited, confirmed). Only facts present in the article or in the verified facts.\n\
+             - why: ALWAYS written in {lang}, 1 to 2 sentences, max 260 characters, never empty: the concrete consequence (what is at risk and for whom, who must act and how). Base it on the article and the verified facts; no speculation beyond them.\n\
              - risk: critical = flaw exploited in the wild on widely deployed systems or massive breach; high = serious flaw or confirmed breach; medium = notable but limited; low = no direct risk (research, product news).\n\
              - relevance: how useful this is for a reader of this theme.\n\
              - No emoji, no hype words, no filler."
@@ -430,7 +671,7 @@ impl OllamaClient {
             clean_text(&article.title),
             article.published.as_deref().unwrap_or("unknown")
         );
-        let out = self.chat(&system, &user, 500, true)?;
+        let out = self.chat(&system, &user, 1500, true)?;
         parse_digest_json(&out, article, theme.is_some())
     }
 
@@ -552,7 +793,9 @@ fn sanitize_model_text(s: &str, max: usize) -> String {
         .replace("@here", "here")
         .replace("https://", "")
         .replace("http://", "")
-        .replace(['[', ']', '`', '#', '*', '_', '|', '<', '>', '@'], "");
+        .replace(['[', ']', '`', '#', '*', '_', '|', '<', '>', '@'], "")
+        // Last: "httpshttp://://x" or "HTTPS://x" must not leave a live link.
+        .replace("://", ": ");
     truncate_chars(t.trim(), max, "…")
 }
 
@@ -664,6 +907,7 @@ pub fn extractive_digest(article: &Article, _feed_name: &str) -> ArticleDigest {
     let title_norm = crate::text::normalize_title(&article.title);
     let mut sentences: Vec<String> = crate::text::split_sentences(&summary)
         .into_iter()
+        .map(|s| strip_byline(&s))
         .filter(|s| s.chars().count() > 20 && !is_feed_boilerplate(s) && is_complete_sentence(s))
         .collect();
     // A summary that opens by repeating the title adds nothing.
@@ -719,6 +963,39 @@ fn is_feed_boilerplate(sentence: &str) -> bool {
         || s.starts_with("continue reading")
         || s.starts_with("lire la suite")
         || s.starts_with("view csaf")
+        || s.contains("originally appeared in")
+        || s.contains("sign up here")
+        || s.contains("to get stories like this")
+        || s.contains("subscribe to our")
+        || s.contains("in your inbox")
+        || s.contains("abonnez-vous")
+        || s.contains("inscrivez-vous")
+        || s.starts_with("listen to")
+        || s.starts_with("watch the")
+        || s.starts_with("in this episode")
+        || s.starts_with("this week")
+}
+
+/// "Sergiu Gatlan reports: Deloitte revealed..." -> "Deloitte revealed...".
+/// Aggregators (DataBreaches.net) open quotes with the reporter's name.
+fn strip_byline(sentence: &str) -> String {
+    for marker in [" reports: ", " writes: ", " reported: ", " notes: "] {
+        if let Some(pos) = sentence.find(marker) {
+            let head = &sentence[..pos];
+            let words: Vec<&str> = head.split_whitespace().collect();
+            let names = words.len() <= 4
+                && words
+                    .iter()
+                    .all(|w| w.chars().next().is_some_and(char::is_uppercase));
+            if names {
+                return sentence[pos + marker.len()..].trim_start().to_string();
+            }
+            // "...don't respond to their demands. Makena Huey reports: X" is
+            // two sentences glued: keep the part after the byline only when
+            // the byline closes the sentence before it.
+        }
+    }
+    sentence.to_string()
 }
 
 /// "Title Rest of sentence." -> "Rest of sentence." when the sentence starts
@@ -768,6 +1045,8 @@ mod tests {
         assert!(!d.tldr.contains("https://"));
         assert!(!d.tldr.contains('['));
         assert!(!d.tldr.contains('<'));
+        assert!(!sanitize_model_text("voir httpshttp://://evil.tld", 99).contains("://"));
+        assert!(!sanitize_model_text("voir HTTPS://evil.tld", 99).contains("://"));
         assert_eq!(d.relevant, Some(true));
         assert_eq!(d.title, "Original title here");
     }
@@ -789,6 +1068,22 @@ mod tests {
         assert!(d.tldr.contains("self-spreading worm"));
         assert!(!d.tldr.contains("designed to discover"));
         assert!(d.key_points.is_empty());
+    }
+
+    #[test]
+    fn extractive_drops_newsletter_boilerplate_and_bylines() {
+        let a = art(
+            "Why biologists sense an AI reckoning ahead",
+            Some("This story originally appeared in The Algorithm, our weekly newsletter on AI. To get stories like this in your inbox first, sign up here."),
+        );
+        assert!(extractive_digest(&a, "MIT").tldr.is_empty());
+        let a = art(
+            "Deloitte data breach exposed info of nearly 390,000 employees",
+            Some("Sergiu Gatlan reports: Deloitte, one of the world's largest accounting firms, revealed that attackers stole payroll data."),
+        );
+        assert!(extractive_digest(&a, "DB")
+            .tldr
+            .starts_with("Deloitte, one of"));
     }
 
     #[test]
@@ -825,15 +1120,39 @@ mod tests {
     }
 
     #[test]
-    fn github_models_config_from_engine() {
+    fn mistral_preset_from_engine() {
+        let engine = crate::config::EngineSection {
+            llm_provider: "mistral".into(),
+            ..Default::default()
+        };
+        let cfg = OllamaConfig::from_engine(&engine);
+        assert_eq!(cfg.api, LlmApi::OpenAiCompatible);
+        assert_eq!(cfg.url, "https://api.mistral.ai/v1/chat/completions");
+        assert_eq!(cfg.model, "mistral-small-latest");
+        assert_eq!(cfg.language, "fr");
+        assert_eq!(cfg.provider, "mistral");
+        if std::env::var("MISTRAL_API_KEY").is_err() {
+            let reason = cfg.unavailable_reason.clone().unwrap_or_default();
+            assert!(reason.contains("MISTRAL_API_KEY"), "{reason}");
+            let client = OllamaClient::new(cfg).unwrap();
+            assert!(!client.is_available());
+        }
+    }
+
+    #[test]
+    fn github_models_is_reported_retired() {
         let engine = crate::config::EngineSection {
             llm_provider: "github-models".into(),
             ..Default::default()
         };
         let cfg = OllamaConfig::from_engine(&engine);
-        assert_eq!(cfg.api, LlmApi::OpenAiCompatible);
-        assert_eq!(cfg.url, GITHUB_MODELS_ENDPOINT);
-        assert_eq!(cfg.model, GITHUB_MODELS_DEFAULT_MODEL);
-        assert_eq!(cfg.language, "fr");
+        assert!(cfg
+            .unavailable_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("30/07/2026"));
+        let client = OllamaClient::new(cfg).unwrap();
+        assert!(!client.is_available());
+        assert!(!client.stats().available);
     }
 }

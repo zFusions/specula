@@ -19,7 +19,7 @@
 
 ## Ce que ça fait
 
-Chaque heure, Specula :
+Plusieurs fois par jour, Specula :
 
 1. Lit une soixantaine de sources choisies à la main (BleepingComputer, CERT-FR, The Hacker News, OpenAI, Google DeepMind, The Verge, Hacker News…) ;
 2. Jette ce qui ne te concerne pas : hors sujet, sponsorisé, trop vieux ;
@@ -71,6 +71,15 @@ Dans ton fork : **Settings > Secrets and variables > Actions > New repository se
 | `SPECULA_BOT_TOKEN` | le token du bot (étape 1.2) |
 | `SPECULA_GUILD_ID` | l'identifiant du serveur (étape 1.4) |
 
+Pour les résumés en français et la section « Pourquoi c'est grave ? », ajoute aussi **une** clé d'IA :
+
+| Nom | Où la créer | Coût |
+|---|---|---|
+| `GEMINI_API_KEY` | [aistudio.google.com](https://aistudio.google.com) > Get API key | gratuit (Google peut utiliser les textes envoyés, ici des articles publics) |
+| `MISTRAL_API_KEY` | [console.mistral.ai](https://console.mistral.ai/api-keys) > New key, puis des crédits prépayés | moins de 1 $ par mois |
+
+Sans clé, les résumés restent dans la langue de la source, et la page du passage (onglet Actions) affiche un avertissement.
+
 GitHub chiffre les secrets. Personne ne peut les relire, même pas toi.
 
 ### 4. Choisis tes sujets
@@ -82,7 +91,7 @@ Ouvre `hosted/watch_preferences.json` dans ton fork, clique sur le crayon pour l
 1. Onglet **Actions** de ton fork. GitHub coupe les tâches automatiques sur un fork : clique **I understand my workflows, go ahead and enable them**.
 2. Choisis **specula-watch** dans la liste, puis **Run workflow**.
 
-Le premier passage prend environ 10 minutes (GitHub compile Specula). Il crée la catégorie **Specula** et les salons dans ton serveur, mais **n'envoie aucun article** : il note tout ce qui existe déjà pour ne pas te noyer sous des centaines de messages. Les articles arrivent à partir du passage suivant, une heure plus tard. Ensuite, tout est automatique.
+Le premier passage prend environ 10 minutes (GitHub compile Specula). Il crée la catégorie **Specula** et les salons dans ton serveur, mais **n'envoie aucun article** : il note tout ce qui existe déjà pour ne pas te noyer sous des centaines de messages. Les articles arrivent à partir du passage suivant. GitHub en saute beaucoup : compte de une à quelques heures. Ensuite, tout est automatique.
 
 > **Un seul salon te suffit ?** Saute l'étape 1. Dans ton salon Discord : **Modifier le salon > Intégrations > Webhooks > Nouveau webhook**, copie l'URL, et crée un seul secret `SPECULA_WEBHOOK_URL` avec cette URL. Tous les articles arriveront dans ce salon.
 
@@ -136,9 +145,9 @@ Chaque article reçoit une note de pertinence, calculée à partir de trois chos
 - avoir moins de 48 heures ;
 - ne pas être un sujet déjà envoyé dans les 7 derniers jours, même sous un autre titre ou par un autre média.
 
-Le niveau de risque suit l'événement, pas le média : 🔴 critique pour une faille déjà exploitée (catalogue CISA KEV) ou un zero-day, 🟠 élevé pour une faille notée CVSS 9 ou plus, 🟢 modéré sinon. Les podcasts, webinaires et newsletters sont écartés : les mêmes sujets arrivent par les médias d'actualité.
+Le niveau de risque suit l'événement, pas le média : 🔴 critique pour une faille déjà exploitée (catalogue CISA KEV) ou un zero-day, 🟠 élevé pour une faille notée CVSS 9 ou plus, une faille que des attaquants utilisent, une fuite d'au moins un million de personnes ou de pièces d'identité, 🟢 modéré sinon. Les podcasts, webinaires et newsletters sont écartés : les mêmes sujets arrivent par les médias d'actualité.
 
-Ensuite, l'IA relit l'article, écrit le résumé en français, garde le titre d'origine (ou le reformule s'il est flou) et écarte ce qu'elle juge hors sujet. En ligne, c'est GitHub Models (gratuit, aucun secret à ajouter) ; sur le PC, c'est Ollama si tu l'as installé. Sans IA, Specula reprend les phrases complètes de l'extrait de la source, et n'envoie pas un article qui n'a pas d'extrait (sauf alerte critique).
+Ensuite, l'IA relit l'article, écrit le résumé en français, garde le titre d'origine (ou le reformule s'il est flou) et écarte ce qu'elle juge hors sujet. En ligne, c'est Gemini ou Mistral selon la clé que tu as ajoutée ; sur le PC, c'est Ollama si tu l'as installé. Sans IA, Specula reprend les phrases complètes de l'extrait de la source, et déduit le « Pourquoi c'est grave ? » des faits écrits dans l'article (nombre de victimes, type de données, faille déjà exploitée). Un article sans extrait ou sans image n'est pas envoyé, sauf alerte critique.
 
 Exemple de pied de message : `BleepingComputer • 🔴 Risque critique · Pertinence 82 % • 15/12/2026 21:53`.
 
@@ -164,7 +173,7 @@ Change `volume`, et ajoute des mots dans `excluded_keywords` pour ce qui t'agace
 Specula recrée les salons des thèmes que tu suis. Pour ne plus voir un thème, retire-le de `active_theme_ids`, puis supprime le salon. Le salon `tops-du-jour` des anciennes versions n'est plus utilisé : tu peux le supprimer.
 
 **Ça coûte quelque chose ?**
-Non. Sur un dépôt public, GitHub Actions est gratuit et illimité. Sur un dépôt privé, un passage prend 2 à 3 minutes : une veille toutes les heures dépasse le quota gratuit de 2 000 minutes par mois. Dans ce cas, espace les passages en changeant la ligne `cron` de `.github/workflows/veille.yml` (par exemple `17 */2 * * *` pour toutes les deux heures).
+Non. Sur un dépôt public, GitHub Actions est gratuit et illimité. Sur un dépôt privé, un passage prend 2 à 3 minutes : les passages dépassent le quota gratuit de 2 000 minutes par mois. Dans ce cas, espace-les en changeant la ligne `cron` de `.github/workflows/veille.yml` (par exemple `17 */2 * * *` pour toutes les deux heures).
 
 **Où sont mes données ?**
 En ligne, la mémoire de Specula (articles vus, messages envoyés) est gardée dans le cache de GitHub Actions de ton dépôt, pas dans le code. Si ce cache disparaît (7 jours sans passage), Specula repart de zéro et refait un passage silencieux. Avec l'application, tout reste dans `%APPDATA%\Specula`.

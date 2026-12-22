@@ -21,6 +21,6 @@ Specula est une application desktop locale. Sont particulièrement bienvenus les
 ## Considérations notables
 
 - Le guard SSRF est la pièce la plus sensible : toute modification de `fetcher.rs` doit être revue avec `engine/tests/ssrf_test.rs`.
-- Les secrets ne vivent que dans le trousseau OS (`keyring`) ; jamais dans `config.toml`, la base ou les fixtures. En ligne, ils viennent des secrets GitHub Actions ; l'IA utilise le `GITHUB_TOKEN` éphémère du job (permission `models: read`), aucune clé à stocker.
+- Les secrets ne vivent que dans le trousseau OS (`keyring`) ; jamais dans `config.toml`, la base ou les fixtures. En ligne, ils viennent des secrets GitHub Actions ; la clé d'IA n'est exposée qu'à l'étape qui lance le cycle.
 - La sortie du modèle d'IA est traitée comme non fiable, au même titre que le contenu des flux.
 - `test_webhook_url` est `skip_serializing` : l'export de diagnostic ne peut pas le fuiter.

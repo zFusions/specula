@@ -264,36 +264,27 @@ fn parse_kev(bytes: &[u8]) -> Option<HashMap<String, bool>> {
     )
 }
 
-/// First CVSS score quoted in the text: "CVSS score: 9.8", "CVSS 10.0",
-/// "CVSS v3.1 score of 9.4", "(CVSS: 9.1)". Version markers ("v3.1",
-/// "3.1 base score") are skipped.
+/// First CVSS score quoted in the text: "CVSS score: 9.8", "CVSS 9.8/10",
+/// "CVSS v3.1 score of 9.4", "score CVSS de 9,8". A CVSS version ("CVSS 4.0
+/// score of 9.3") is skipped when another number follows.
 pub fn parse_cvss(text: &str) -> Option<f32> {
     let lower = text.to_lowercase();
     let mut from = 0;
     while let Some(pos) = lower[from..].find("cvss") {
         let start = from + pos + 4;
-        let tokens: Vec<&str> = lower[start..]
-            .split(|c: char| c.is_whitespace() || matches!(c, ':' | '(' | ')' | ',' | '='))
+        let scores: Vec<f32> = lower[start..]
+            .split(|c: char| c.is_whitespace() || matches!(c, ':' | '(' | ')' | '=' | '/' | ';'))
             .filter(|t| !t.is_empty())
             .take(6)
+            .filter_map(|t| {
+                let num = t.trim_end_matches(['.', ',']).replace(',', ".");
+                let v: f32 = num.parse().ok()?;
+                ((0.0..=10.0).contains(&v) && (num.contains('.') || v == 10.0)).then_some(v)
+            })
             .collect();
-        for (i, tok) in tokens.iter().enumerate() {
-            if tok.starts_with('v') && tok[1..].starts_with(|c: char| c.is_ascii_digit()) {
-                continue; // "v3.1"
-            }
-            let num = tok.trim_end_matches('.');
-            if !num.starts_with(|c: char| c.is_ascii_digit()) {
-                continue;
-            }
-            if tokens.get(i + 1).is_some_and(|n| *n == "base") {
-                continue; // "3.1 base score 9.8"
-            }
-            if let Ok(v) = num.parse::<f32>() {
-                if (0.0..=10.0).contains(&v) && (num.contains('.') || v == 10.0) {
-                    return Some(v);
-                }
-            }
-            break;
+        let version = |v: &f32| [2.0, 3.0, 3.1, 4.0].contains(v);
+        if let Some(v) = scores.iter().find(|v| !version(v)).or(scores.first()) {
+            return Some(*v);
         }
         from = start;
     }
@@ -320,6 +311,10 @@ mod tests {
             Some(10.0)
         );
         assert_eq!(parse_cvss("no score here"), None);
+        assert_eq!(parse_cvss("CVSS 4.0 score of 9.3"), Some(9.3));
+        assert_eq!(parse_cvss("CVSS 3.1: 9.8"), Some(9.8));
+        assert_eq!(parse_cvss("score CVSS de 9,8, corrigée"), Some(9.8));
+        assert_eq!(parse_cvss("rated CVSS 9.8/10"), Some(9.8));
         assert_eq!(parse_cvss("CVSS 3.1 base score 9.8"), Some(9.8));
     }
 

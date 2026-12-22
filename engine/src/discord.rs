@@ -468,7 +468,13 @@ impl DiscordClient {
 
 /// Ids in API paths are snowflakes (17-20 digits). `@me` is allowed.
 fn validate_api_path(path: &str) -> EngineResult<()> {
-    let path = path.split('?').next().unwrap_or(path);
+    // An id ending in "?" would cut the path short and hit the parent object
+    // (DELETE message -> DELETE channel): only our own `?limit=` is legal.
+    let path = match path.split_once('?') {
+        Some((p, q)) if q.starts_with("limit=") => p,
+        Some(_) => return Err(EngineError::Config("chemin Discord invalide".into())),
+        None => path,
+    };
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     for (i, seg) in segs.iter().enumerate() {
         if *seg == ".." || seg.contains('%') && i > 0 && segs[i - 1] != "reactions" {
@@ -553,11 +559,6 @@ fn classify(
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<f64>().ok());
-    let rate_remaining = resp
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok());
     let rate_reset_after = resp
         .headers()
         .get("x-ratelimit-reset-after")
@@ -579,21 +580,11 @@ fn classify(
             .and_then(|v| v["retry_after"].as_f64())
             .or(retry_after)
             .or(rate_reset_after)
+            .filter(|s| s.is_finite() && *s >= 0.0)
             .unwrap_or(1.0);
-        let wait = Duration::from_secs_f64(wait_secs).min(MAX_RATE_LIMIT_WAIT);
-        tracing::warn!(url, wait_secs, "discord rate limited, retrying");
+        let wait = Duration::from_secs_f64(wait_secs.min(MAX_RATE_LIMIT_WAIT.as_secs_f64()));
+        tracing::warn!(url = %crate::logs::redact_secrets(url), wait_secs, "discord rate limited, retrying");
         return Ok(Err(wait));
-    }
-
-    // Proactive backoff: remaining == 0 → wait until reset.
-    if rate_remaining == Some(0) {
-        if let Some(reset) = rate_reset_after {
-            if reset > 0.0 && attempt + 1 < MAX_RETRIES {
-                let wait = Duration::from_secs_f64(reset).min(MAX_RATE_LIMIT_WAIT);
-                tracing::debug!(url, "discord rate limit bucket empty, waiting");
-                return Ok(Err(wait));
-            }
-        }
     }
 
     if !(200..300).contains(&status) {

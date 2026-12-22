@@ -65,17 +65,6 @@ feeds:
     avg_publish_frequency_hours: 6
     last_verified_at: "2026-11-17"
 
-  - id: changelog
-    name: "Changelog"
-    feed_url: "https://changelog.com/feed"
-    site_url: "https://changelog.com"
-    language: "en"
-    themes: ["development"]
-    source_type: media
-    trust_level: 2
-    avg_publish_frequency_hours: 24
-    last_verified_at: "2026-11-17"
-
   - id: cloudflare-blog
     name: "Cloudflare Blog"
     feed_url: "https://blog.cloudflare.com/rss/"

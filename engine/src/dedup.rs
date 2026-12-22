@@ -746,6 +746,16 @@ pub fn same_story_keys(title_a: &str, a: &StoryKeys, title_b: &str, b: &StoryKey
     if shared >= 1 && a.incident && b.incident {
         return true;
     }
+    // "Konami Data Breach May Affect 2.2 Million" / "Konami breach impacts up
+    // to 2.24 million": same victim first, same toll.
+    let (fa, fb) = (figures(title_a), figures(title_b));
+    if a.incident
+        && b.incident
+        && normalize_title(title_a).split(' ').next() == normalize_title(title_b).split(' ').next()
+        && fa.iter().any(|x| fb.iter().any(|y| close(x, y)))
+    {
+        return true;
+    }
     // A multi-word name both titles spell out ("Gemini Titanium", "Trend
     // Micro"), as long as one of its words is distinctive.
     let (na, nb) = (normalize_title(title_a), normalize_title(title_b));
@@ -780,15 +790,62 @@ pub fn same_story_keys(title_a: &str, a: &StoryKeys, title_b: &str, b: &StoryKey
 /// dates: both titles carry numbers and neither set contains the other, so
 /// they are two releases/editions, not one story told twice.
 fn numbers_conflict(a: &str, b: &str) -> bool {
-    let nums = |s: &str| -> std::collections::HashSet<String> {
-        s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .map(|n| n.trim_matches('.'))
-            .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-            .map(String::from)
+    let (x, y) = (figures(a), figures(b));
+    let known = |n: &Figure, other: &[Figure]| other.iter().any(|o| o.0 == n.0 || close(n, o));
+    !x.is_empty()
+        && !y.is_empty()
+        && !x.iter().all(|n| known(n, &y))
+        && !y.iter().all(|n| known(n, &x))
+}
+
+/// A number of a title, with its value when it counts millions.
+type Figure = (String, Option<f64>);
+
+fn figures(title: &str) -> Vec<Figure> {
+    let lower = title.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let counted = words
+            .get(i + 1)
+            .is_some_and(|n| n.starts_with("million") || n.starts_with("billion"));
+        for n in w.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+            let n = n.trim_matches('.');
+            if n.starts_with(|c: char| c.is_ascii_digit()) {
+                out.push((n.to_string(), n.parse().ok().filter(|_| counted)));
+            }
+        }
+    }
+    out
+}
+
+/// Outlets round the same count differently ("2.2 Million" / "2.24 million");
+/// versions and dates stay exact.
+fn close(a: &Figure, b: &Figure) -> bool {
+    matches!((a.1, b.1), (Some(p), Some(q)) if (p - q).abs() <= 0.05 * p.max(q))
+}
+
+/// Both titles name the same product by a precise code name ("GPT-Ada",
+/// "GPT-6.3"). Only for stories of one cycle: a week later the same product
+/// name is a new story.
+pub fn same_product(title_a: &str, title_b: &str) -> bool {
+    let names = |t: &str| -> Vec<String> {
+        crate::text::clean_text(t)
+            .replace(['\u{2010}', '\u{2011}'], "-")
+            .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '.'))
+            .filter(|w| {
+                w.split_once('-').is_some_and(|(head, tail)| {
+                    head != "CVE"
+                        && head.len() >= 3
+                        && head.chars().all(|c| c.is_ascii_uppercase())
+                        && tail.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+                })
+            })
+            .map(|w| w.trim_end_matches('.').to_lowercase())
             .collect()
     };
-    let (x, y) = (nums(a), nums(b));
-    !x.is_empty() && !y.is_empty() && !x.is_subset(&y) && !y.is_subset(&x)
+    let b = names(title_b);
+    names(title_a).iter().any(|n| b.contains(n))
 }
 
 /// Precise identifiers in a raw title: tokens mixing letters and digits
@@ -1195,6 +1252,28 @@ mod tests {
         for (a, b) in pairs {
             assert!(!same_story_keys(a, &k(a), b, &k(b)), "{a} / {b}");
         }
+    }
+
+    #[test]
+    fn rounded_figures_and_code_names_merge() {
+        let (a, b) = (
+            "Konami Data Breach May Affect 2.2 Million Records",
+            "Konami breach impacts up to 2.24 million accounts dating back to 2003",
+        );
+        assert!(!numbers_conflict(a, b));
+        assert!(same_story_keys(
+            a,
+            &StoryKeys::from_article(a, None),
+            b,
+            &StoryKeys::from_article(b, None)
+        ));
+        assert!(numbers_conflict("Node.js 26.15.0", "Node.js 24.1.0"));
+        assert!(numbers_conflict("GPT-6.3 is out", "GPT-6.4 is out"));
+        assert!(same_product(
+            "OpenAI wants partners for GPT-Ada, a powerful unreleased AI model",
+            "OpenAI dévoile GPT-Ada et entrouvre les portes de ses laboratoires"
+        ));
+        assert!(!same_product("GPT-6.3 is out", "GPT-6.4 is out"));
     }
 
     #[test]

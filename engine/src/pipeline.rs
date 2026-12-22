@@ -34,6 +34,8 @@ pub struct CycleOptions {
     pub preview: bool,
     /// Look up CISA KEV and FIRST EPSS for CVEs (network). Off in tests.
     pub threat_intel: bool,
+    /// Skip non-critical articles with no illustration.
+    pub require_image: bool,
 }
 
 impl Default for CycleOptions {
@@ -47,6 +49,7 @@ impl Default for CycleOptions {
             ollama: None,
             preview: false,
             threat_intel: false,
+            require_image: false,
         }
     }
 }
@@ -68,6 +71,12 @@ pub struct CycleReport {
     pub articles_low_value: usize,
     /// No AI and no usable excerpt: nothing to summarise.
     pub articles_no_summary: usize,
+    /// Titles in a language the reader did not ask for (German...).
+    pub articles_other_language: usize,
+    /// No illustration in the feed nor on the article page.
+    pub articles_no_image: usize,
+    /// What the AI did this cycle; `None` when it is disabled.
+    pub ai: Option<crate::ollama::LlmStats>,
     /// Stories already posted: the original message got a new source
     /// instead of a second post.
     pub stories_merged_into_sent: usize,
@@ -99,6 +108,7 @@ struct Candidate {
     source_ids: Vec<String>,
     related_sources: Vec<String>,
     keys: dedup::StoryKeys,
+    signals: crate::signals::ArticleSignals,
 }
 
 /// Run one watch cycle: fetch eligible feeds, dedup, score, render, deliver.
@@ -259,9 +269,14 @@ pub fn run_cycle(
     for candidate in candidates {
         // Never within one feed: "CISA Adds One Known Exploited Vulnerability
         // to Catalog" comes back with a new CVE each time.
+        // Except when a news outlet republishes its own story under a new URL.
         let Some(existing) = clustered.iter_mut().find(|item| {
-            !item.source_ids.contains(&candidate.feed.id)
-                && dedup::same_story_keys(
+            if item.source_ids.contains(&candidate.feed.id) {
+                return republished(&candidate, &item.article.title, &item.keys)
+                    || dedup::same_product(&candidate.article.title, &item.article.title);
+            }
+            dedup::same_product(&candidate.article.title, &item.article.title)
+                || dedup::same_story_keys(
                     &candidate.article.title,
                     &candidate.keys,
                     &item.article.title,
@@ -272,6 +287,9 @@ pub fn run_cycle(
             continue;
         };
         report.articles_duplicate_title += 1;
+        if existing.source_ids.contains(&candidate.feed.id) {
+            continue; // same outlet: not a second source
+        }
         existing.source_count += 1;
         existing.source_ids.push(candidate.feed.id.clone());
         existing.keys.absorb(&candidate.keys);
@@ -281,6 +299,9 @@ pub fn run_cycle(
             std::mem::swap(&mut existing.article, &mut other.article);
             std::mem::swap(&mut existing.canonical_url, &mut other.canonical_url);
             std::mem::swap(&mut existing.url_hash, &mut other.url_hash);
+        }
+        if existing.article.image.is_none() {
+            existing.article.image = other.article.image.take();
         }
         // `other` now holds the non-representative source.
         existing
@@ -314,12 +335,21 @@ pub fn run_cycle(
             .iter()
             .enumerate()
             .filter(|(i, s)| {
-                !c.source_ids.contains(&s.feed_id)
-                    && dedup::same_story_keys(&c.article.title, &c.keys, &s.title, &sent_keys[*i])
+                if c.source_ids.contains(&s.feed_id) {
+                    return republished(&c, &s.title, &sent_keys[*i]);
+                }
+                dedup::same_story_keys(&c.article.title, &c.keys, &s.title, &sent_keys[*i])
             })
             .map(|(i, _)| i)
             .collect();
-        if matches.is_empty() {
+        // Now under attack while the first message called it a plain flaw:
+        // that is news, not one more source.
+        let escalated = is_security(&c)
+            && c.signals.exploited
+            && matches
+                .iter()
+                .all(|i| sent_stories[*i].importance == "normal");
+        if matches.is_empty() || escalated {
             kept.push(c);
             continue;
         }
@@ -333,6 +363,9 @@ pub fn run_cycle(
         names.extend(c.related_sources.iter().cloned());
         for i in matches {
             let story = &mut sent_stories[i];
+            if story.feed_id == c.feed.id {
+                continue; // republished by the same outlet: nothing to add
+            }
             let mut related = story.related_sources.clone();
             let before = related.len();
             for n in &names {
@@ -367,19 +400,16 @@ pub fn run_cycle(
     // ---- delivery phase ----
     // Local LLM digest client (optional). One availability probe per cycle;
     // every per-article failure falls back to the extractive digest.
-    let ollama =
+    let ai_client =
         opts.ollama
             .as_ref()
             .and_then(|c| match crate::ollama::OllamaClient::new(c.clone()) {
+                // Kept even when unavailable: its stats tell the operator why.
                 Ok(client) => {
-                    if client.is_available() {
-                        Some(client)
-                    } else {
-                        tracing::info!(
-                            "AI provider not configured or unreachable: extractive digests only"
-                        );
-                        None
+                    if !client.is_available() {
+                        tracing::warn!("AI provider not usable: extractive digests only");
                     }
+                    Some(client)
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "AI client init failed: extractive digests only");
@@ -405,7 +435,7 @@ pub fn run_cycle(
         if let Some(d) = digest_cache.get(&key) {
             return d.clone();
         }
-        let d = match &ollama {
+        let d = match &ai_client {
             Some(client) => client.digest_article_for(
                 article,
                 feed_name,
@@ -477,6 +507,9 @@ pub fn run_cycle(
                 let mut s = scorer::score_article(&c.article, &c.feed, profile_for(c));
                 if let Some(f) = facts_by_hash.get(&c.url_hash) {
                     scorer::apply_threat_facts(&mut s, f);
+                }
+                if is_security(c) {
+                    scorer::apply_signals(&mut s, &c.signals);
                 }
                 if let Some(preference) = theme_row.and_then(|theme| theme.preference.as_deref()) {
                     match preference {
@@ -554,7 +587,11 @@ pub fn run_cycle(
                 // mentions GPT once is not AI news): ask for a title hit or
                 // at least two distinct keywords.
                 let keyword_gate = !s.themed || s.title_keyword_hits > 0 || s.keyword_hits >= 2;
-                s.importance == Importance::Critical
+                // A vendor blog naming an exploited CVE is often a product
+                // pitch: it has to earn its place like the others.
+                let alert = s.importance == Importance::Critical
+                    && c.feed.source_type.as_deref() != Some("official_blog");
+                alert
                     || (keyword_gate
                         && s.score >= (channel.min_score + volume_adjustment).clamp(0.0, 1.0))
             })
@@ -572,27 +609,67 @@ pub fn run_cycle(
             }
         }
         scored.sort_by(|a, b| b.1.priority_score.total_cmp(&a.1.priority_score));
-        scored.truncate(channel.max_articles_per_cycle.max(0) as usize);
+        // The cap counts posts, not candidates: a dropped article leaves its
+        // slot to the next one.
+        let mut slots = channel.max_articles_per_cycle.max(0);
 
         for (cand, mut scored_article) in scored {
+            if slots == 0 {
+                break;
+            }
             if sent_url_this_cycle.contains(&cand.url_hash) {
+                continue;
+            }
+            // Image first: it is cheap, an AI call is not.
+            scored_article.article.image =
+                enricher.image_for(&cand.canonical_url, cand.article.image.as_deref());
+            if opts.require_image
+                && scored_article.article.image.is_none()
+                && scored_article.importance != Importance::Critical
+                && !cand.feed.id.starts_with("import-")
+                // CERT-FR and CISA never illustrate: keep their serious ones.
+                && !(scored_article.importance == Importance::High
+                    && cand.feed.source_type.as_deref() == Some("security_bulletin"))
+            {
+                report.articles_no_image += 1;
                 continue;
             }
             let facts = facts_by_hash.get(&cand.url_hash);
             let exploited = facts.is_some_and(|f| f.exploited());
 
-            // Digest first (AI if available, extractive otherwise): the
-            // relevance verdict can drop the article before any image fetch.
-            // On themed channels catalog articles the model judges off-topic
-            // are dropped, critical ones included (a podcast that says
+            // A bare headline gives the model nothing to summarise: it would
+            // invent the rest.
+            let excerpt = scored_article.article.summary.as_deref().unwrap_or("");
+            if crate::text::clean_text(excerpt).chars().count() < 40
+                && scored_article.importance != Importance::Critical
+            {
+                report.articles_no_summary += 1;
+                continue;
+            }
+
+            // Digest (AI if available, extractive otherwise). Catalog
+            // articles the model judges off-topic are dropped, critical ones included (a podcast that says
             // "zero-day" is still a podcast); imported feeds and CVEs listed
             // in CISA KEV always pass.
+            // A channel without theme (webhook mode) uses the article's own.
+            let theme_row = theme_row.or_else(|| {
+                let own = cand.feed.themes.iter();
+                own.filter(|t| active_theme_ids.contains(*t))
+                    .find_map(|t| theme_rows.get(t))
+            });
             let theme_ctx = theme_row.map(|t| crate::ollama::ThemeContext {
                 name: t.name.as_str(),
                 description: t.description.as_deref(),
                 keywords: t.keywords.as_slice(),
             });
-            let facts_line = facts.map(|f| f.prompt_line()).unwrap_or_default();
+            let facts_line = [
+                facts.map(|f| f.prompt_line()).unwrap_or_default(),
+                cand.signals.prompt_line(),
+            ]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
             let mut digest = digest_for(
                 &scored_article.article,
                 &cand.url_hash,
@@ -615,16 +692,9 @@ pub fn run_cycle(
                 continue;
             }
             if digest.why_it_matters.trim().is_empty() {
-                if let Some(f) = facts {
-                    digest.why_it_matters = f.fallback_why();
-                }
-            }
-            // Enrich image once per article (cache inside enricher).
-            if scored_article.article.image.is_none() {
-                if let Some(img) =
-                    enricher.image_for(&cand.canonical_url, cand.article.image.as_deref())
-                {
-                    scored_article.article.image = Some(img);
+                digest.why_it_matters = facts.map(|f| f.fallback_why()).unwrap_or_default();
+                if digest.why_it_matters.is_empty() && is_security(cand) {
+                    digest.why_it_matters = cand.signals.why_fr();
                 }
             }
             let ctx = RenderContext {
@@ -634,10 +704,7 @@ pub fn run_cycle(
                 template: Template::parse(&channel.template),
                 source_count: cand.source_count,
                 related_names: &cand.related_sources,
-                theme_id: channel
-                    .theme_id
-                    .as_deref()
-                    .or_else(|| cand.feed.themes.first().map(String::as_str)),
+                theme_id: theme_row.map(|t| t.id.as_str()),
                 facts,
             };
             let mut payload =
@@ -661,6 +728,7 @@ pub fn run_cycle(
                 );
             }
 
+            slots -= 1;
             if opts.dry_run || opts.preview || discord.is_none() {
                 report
                     .dry_run_payloads
@@ -716,11 +784,17 @@ pub fn run_cycle(
                 Err(e) => {
                     let msg = redact_secrets(&e.to_string());
                     let _ = store.delivery_fail(delivery_id, &msg);
+                    // shortcut: retried only once the feed changes (ETag), store payloads and resend them if that loses alerts
+                    if let Err(e) = store.forget_url(&cand.url_hash) {
+                        tracing::warn!(error = %e, "failed send will not be retried");
+                    }
                     report.feeds_failed.push((channel.id.clone(), msg));
                 }
             }
         }
     }
+
+    report.ai = ai_client.as_ref().map(|c| c.stats());
 
     // ---- digest phase: daily/weekly channels ----
     emit("digest");
@@ -837,37 +911,33 @@ fn watch_preference_delta(article: &Article, preferences: &WatchPreferences) -> 
         .clamp(-0.24, 0.15)
 }
 
-/// True when a daily/weekly channel is due: at least `period` hours since the
-/// last digest, and past `digest_hour` when configured (with a 24 h grace so
-/// a machine that was off still gets its digest).
-fn digest_due(channel: &ChannelRow) -> bool {
-    let period_hours: i64 = if channel.mode == "weekly" { 168 } else { 24 };
-    let now = time::OffsetDateTime::now_utc();
-    let age_hours = match &channel.last_digest_at {
-        Some(ts) => match crate::timeutil::parse_rfc3339(ts) {
-            Ok(t) => (now - t).whole_hours(),
-            Err(_) => period_hours,
-        },
-        None => period_hours,
-    };
-    if age_hours < period_hours {
-        return false;
-    }
-    // Weekly digests land on Monday; the +24 h grace still lets a missed
-    // Monday send on the following day rather than dropping the week.
-    if channel.mode == "weekly"
-        && now.weekday() != time::Weekday::Monday
-        && age_hours < period_hours + 24
-    {
-        return false;
-    }
-    match channel.digest_hour {
-        Some(h) => {
-            let h = h.clamp(0, 23) as u8;
-            now.hour() >= h || age_hours >= period_hours + 24
+/// True when a daily/weekly channel has not posted yet for the current
+/// calendar period (UTC day, ISO week) and `digest_hour` is past. Comparing
+/// periods, not ages, keeps the weekly top on Monday: "168 h since the last
+/// one" could only slip later every week.
+fn digest_due(channel: &ChannelRow, now: time::OffsetDateTime) -> bool {
+    let weekly = channel.mode == "weekly";
+    let period = |t: time::OffsetDateTime| {
+        if weekly {
+            let (year, week, _) = t.to_iso_week_date();
+            (year, u16::from(week))
+        } else {
+            (t.year(), t.ordinal())
         }
-        None => true,
+    };
+    let monday = now.weekday() == time::Weekday::Monday;
+    let last = channel
+        .last_digest_at
+        .as_deref()
+        .and_then(|ts| crate::timeutil::parse_rfc3339(ts).ok());
+    match last {
+        Some(t) if period(t) == period(now) => return false,
+        // First weekly digest ever: wait for Monday.
+        None if weekly && !monday => return false,
+        _ => {}
     }
+    // A missed Monday is caught up on the next run, whatever the hour.
+    (weekly && !monday) || i64::from(now.hour()) >= channel.digest_hour.unwrap_or(0).clamp(0, 23)
 }
 
 fn maybe_send_digest(
@@ -878,7 +948,7 @@ fn maybe_send_digest(
     theme_rows: &HashMap<String, crate::store::ThemeRow>,
     report: &mut CycleReport,
 ) {
-    if !digest_due(channel) {
+    if !digest_due(channel, time::OffsetDateTime::now_utc()) {
         return;
     }
     let weekly = channel.mode == "weekly";
@@ -1110,7 +1180,13 @@ fn process_article(
         report.articles_low_value += 1;
         return;
     }
+    if is_german_title(&article.title) {
+        report.articles_other_language += 1;
+        return;
+    }
     let keys = dedup::StoryKeys::from_article(&article.title, article.summary.as_deref());
+    let signals =
+        crate::signals::ArticleSignals::from_article(&article.title, article.summary.as_deref());
     candidates.push(Candidate {
         feed: feed.clone(),
         article,
@@ -1120,7 +1196,37 @@ fn process_article(
         source_ids: vec![feed.id.clone()],
         related_sources: Vec::new(),
         keys,
+        signals,
     });
+}
+
+/// Breach and exploitation facts only mean something on a security feed.
+fn is_security(c: &Candidate) -> bool {
+    c.feed.themes.iter().any(|t| t == "cybersecurity")
+}
+
+/// One feed telling the same story twice: same CVE, or a news outlet that
+/// renamed its article (new URL). Bulletins and release feeds reuse one title
+/// for different events, so their titles prove nothing.
+fn republished(c: &Candidate, title: &str, keys: &dedup::StoryKeys) -> bool {
+    if !c.keys.cves.is_empty() && !keys.cves.is_empty() {
+        return c.keys.cves.iter().any(|v| keys.cves.contains(v));
+    }
+    matches!(c.feed.source_type.as_deref(), Some("media" | "researcher"))
+        && dedup::same_story(&c.article.title, title)
+}
+
+/// Two German function words, none of which exists in English or French.
+fn is_german_title(title: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "der", "das", "und", "ist", "nicht", "für", "mit", "von", "eine", "auf", "wird", "bei",
+        "über", "nach", "sich", "werden", "sind", "zur", "zum",
+    ];
+    normalize_title(title)
+        .split_whitespace()
+        .filter(|w| WORDS.contains(w))
+        .count()
+        >= 2
 }
 
 /// Posts with no news in themselves: podcast episodes, webinars, weekly
@@ -1146,8 +1252,26 @@ fn is_low_value_title(title: &str, url: &str) -> bool {
         " srsly risky biz ",
         " soap box ",
         " sponsor interview ",
+        " how the world got owned ",
+        " ainews ",
+        " roundup ",
     ];
-    if MARKERS.iter().any(|m| t.contains(m)) {
+    if MARKERS.iter().any(|m| t.contains(m)) || t.starts_with(" recap ") {
+        return true;
+    }
+    // Listicles: "70 most helpful tips", "5 ways to...".
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let listicle = words.windows(6).any(|w| {
+        w[0].len() <= 3
+            && w[0].chars().all(|c| c.is_ascii_digit())
+            && w[1..].iter().any(|w| {
+                matches!(
+                    *w,
+                    "tips" | "ways" | "tricks" | "prompts" | "reasons" | "astuces"
+                )
+            })
+    });
+    if listicle {
         return true;
     }
     // "Risky Business #812 -- ..." style numbered shows.
@@ -1240,5 +1364,74 @@ fn digest_item(a: &crate::store::RecentArticle, reason: Option<String>) -> rende
         date,
         importance: a.importance.clone().unwrap_or_default(),
         reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weekly_digest_stays_on_monday() {
+        let at = |s: &str| crate::timeutil::parse_rfc3339(s).unwrap();
+        let mut c = ChannelRow {
+            id: "1".into(),
+            guild_id: "1".into(),
+            name: "tops".into(),
+            theme_id: None,
+            category_id: None,
+            mode: "weekly".into(),
+            template: "standard".into(),
+            min_score: 0.0,
+            max_articles_per_cycle: 5,
+            max_article_age_hours: 48.0,
+            digest_hour: Some(9),
+            ping_role_id: None,
+            ping_user_id: None,
+            ping_min_importance: "off".into(),
+            enabled: true,
+            last_digest_at: None,
+        };
+        // 2026-12-21 is a Monday.
+        assert!(
+            !digest_due(&c, at("2026-12-20T12:00:00Z")),
+            "first one waits"
+        );
+        assert!(
+            !digest_due(&c, at("2026-12-21T08:00:00Z")),
+            "before the hour"
+        );
+        assert!(digest_due(&c, at("2026-12-21T09:30:00Z")));
+        // Sent late last Monday: still due early this Monday (166 h later).
+        c.last_digest_at = Some("2026-12-14T19:00:00Z".into());
+        assert!(digest_due(&c, at("2026-12-21T09:30:00Z")));
+        assert!(digest_due(&c, at("2026-12-22T03:00:00Z")), "missed Monday");
+        c.last_digest_at = Some("2026-12-22T03:00:00Z".into());
+        assert!(!digest_due(&c, at("2026-12-24T12:00:00Z")), "once a week");
+    }
+
+    #[test]
+    fn noise_from_the_december_run_is_dropped() {
+        for t in [
+            "⚡ Recap: WeChat 0-Click, Microsoft 365 Spoofing, Redis Hack and More",
+            "[AINews] Live Duplex AI from OpenAI, Google, and Thinking Machines",
+            "How the World Got Owned: The 1990s, Part Two",
+            "Google’s 70 most helpful tips and prompts of 2026",
+            "70 of our most helpful tips and prompts of 2026",
+        ] {
+            assert!(is_low_value_title(t, "https://x.com/a"), "{t}");
+        }
+        for t in [
+            "Guitar Center Data Breach Hits Nearly 4.4 Million People",
+            "OpenAI unveils GPT-Ada, an experimental AI model",
+        ] {
+            assert!(!is_low_value_title(t, "https://x.com/a"), "{t}");
+        }
+        assert!(is_german_title(
+            "Google Deepmind bringt neues Modell für Robotik auf den Markt"
+        ));
+        assert!(!is_german_title(
+            "OpenAI dévoile GPT-Ada et entrouvre les portes de ses laboratoires"
+        ));
     }
 }

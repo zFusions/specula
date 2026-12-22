@@ -153,6 +153,7 @@ fn cycle_options(cfg: &EngineConfig) -> CycleOptions {
             .then(|| specula_engine::ollama::OllamaConfig::from_engine(&cfg.engine)),
         preview: false,
         threat_intel: true,
+        require_image: cfg.engine.require_image,
     }
 }
 
@@ -171,6 +172,10 @@ fn local_ollama_config(
         api_key: None,
         timeout_secs: 10,
         max_calls: 1,
+        provider: "ollama".into(),
+        min_interval_ms: 0,
+        reasoning_effort: None,
+        unavailable_reason: None,
     }
 }
 
@@ -341,6 +346,8 @@ fn validate_channel(c: &specula_engine::store::ChannelRow) -> Result<(), String>
 }
 
 fn validate_config(cfg: &EngineConfig) -> Result<(), String> {
+    // Same rules as on load: a value refused there would discard the file.
+    cfg.validate().map_err(|e| e.to_string())?;
     check_opt_snowflake(&cfg.discord.guild_id, "le serveur")?;
     let url = cfg.engine.ollama_url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {

@@ -313,6 +313,7 @@ pub struct SentStory {
     pub message_id: Option<String>,
     pub title: String,
     pub feed_id: String,
+    pub importance: String,
     pub story_keys: Vec<String>,
     pub payload_json: Option<serde_json::Value>,
     pub related_sources: Vec<String>,
@@ -685,6 +686,23 @@ impl Store {
         Ok(exists.is_some())
     }
 
+    /// Undo [`check_and_record_url`] after a failed send, so the next cycle
+    /// picks the article up again (`delivery_begin` bounds the attempts).
+    pub fn forget_url(&self, url_hash: &str) -> EngineResult<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM seen_articles WHERE url_hash = ?1",
+            params![url_hash],
+        )?;
+        tx.execute(
+            "DELETE FROM dedup_hashes WHERE url_hash = ?1",
+            params![url_hash],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Record a seen article (after check_and_record_url returned true).
     pub fn record_seen_article(&self, article: &SeenArticle<'_>) -> EngineResult<i64> {
         let conn = self.lock();
@@ -704,33 +722,6 @@ impl Store {
             ],
         )?;
         Ok(conn.last_insert_rowid())
-    }
-
-    /// Recent normalized titles for similarity checks (dedup window).
-    /// `(title, feed_id)` of articles actually sent since `since_rfc3339`
-    /// (digests excluded): a later article on the same story from another
-    /// feed is skipped against these.
-    pub fn recent_sent_titles(
-        &self,
-        since_rfc3339: &str,
-        limit: usize,
-    ) -> EngineResult<Vec<(String, String)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT d.article_title, COALESCE(s.feed_id, '')
-             FROM deliveries d LEFT JOIN seen_articles s ON s.url_hash = d.url_hash
-             WHERE d.status = 'sent' AND COALESCE(d.importance, '') != 'digest'
-               AND d.sent_at >= ?1
-             ORDER BY d.sent_at DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![since_rfc3339, limit as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
     }
 
     // ---------- deliveries ----------
@@ -819,7 +810,8 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT d.id, d.channel_id, d.message_id, d.article_title,
                     COALESCE(d.source_feed_id, s.feed_id, ''), d.story_keys,
-                    d.payload_json, d.related_sources, d.sent_at
+                    d.payload_json, d.related_sources, d.sent_at,
+                    COALESCE(d.importance, '')
              FROM deliveries d LEFT JOIN seen_articles s ON s.url_hash = d.url_hash
              WHERE d.status = 'sent' AND COALESCE(d.importance, '') != 'digest'
                AND d.sent_at >= ?1
@@ -835,6 +827,7 @@ impl Store {
                 message_id: r.get(2)?,
                 title: r.get(3)?,
                 feed_id: r.get(4)?,
+                importance: r.get(9)?,
                 story_keys: keys
                     .and_then(|k| serde_json::from_str(&k).ok())
                     .unwrap_or_default(),

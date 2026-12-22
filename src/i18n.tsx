@@ -255,7 +255,7 @@ const dict = {
       minScore: "Score min",
       maxPerCycle: "Max/cycle",
       maxAge: "Âge max (h)",
-      digestHour: "Heure d'envoi du récap (0-23)",
+      digestHour: "Heure d'envoi du récap (0-23, heure UTC)",
       pingRole: "Rôle ping (critique)",
       modeRealtime: "Temps réel",
       modeDaily: "Récap du jour",

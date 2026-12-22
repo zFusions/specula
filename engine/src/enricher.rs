@@ -179,6 +179,7 @@ fn looks_like_logo(url: &str) -> bool {
         "/sites/default/files/images/cisa",
         "cisa_og",
         "placeholder",
+        "/wp-includes/",
         "share-default",
     ]
     .iter()
@@ -221,7 +222,7 @@ impl<'a> Enricher<'a> {
         if let Some(cached) = self.cache.get(canonical_url) {
             return cached.clone();
         }
-        let result = fetch_og_image(self.http, canonical_url);
+        let result = fetch_og_image(self.http, canonical_url).filter(|img| !looks_like_logo(img));
         self.cache.insert(canonical_url.to_string(), result.clone());
         result
     }
@@ -230,6 +231,16 @@ impl<'a> Enricher<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_site_images_are_rejected() {
+        assert!(looks_like_logo(
+            "https://databreaches.net/wp-includes/images/rss.png"
+        ));
+        assert!(!looks_like_logo(
+            "https://www.securityweek.com/wp-content/uploads/2026/12/Konami.jpeg"
+        ));
+    }
 
     #[test]
     fn extracts_og_image_any_order() {

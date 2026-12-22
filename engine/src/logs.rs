@@ -25,24 +25,36 @@ pub fn init_logging(log_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// CLI logging: warnings to stderr (stdout carries the JSON report).
+pub fn init_stderr() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+}
+
 /// Redact secrets from arbitrary text before logging or persisting:
 /// - Discord webhook tokens in `/webhooks/<id>/<token>` paths
 /// - `token=`, `key=`, `signature=` query parameters
-/// - Bearer tokens
+/// - `Bearer <token>` and `Bot <token>` credentials
 pub fn redact_secrets(text: &str) -> String {
     let mut out = text.to_string();
-    // Webhook path: /webhooks/1234567890/AbCdEf_token → mask token segment
-    if let Some(pos) = out.find("/webhooks/") {
-        let rest = &out[pos + "/webhooks/".len()..];
-        if let Some(slash) = rest.find('/') {
-            let after_id = &rest[slash + 1..];
-            let token_len = after_id
-                .find(|c: char| c == '/' || c == '?' || c.is_whitespace())
-                .unwrap_or(after_id.len());
-            if token_len > 0 {
-                let start = pos + "/webhooks/".len() + slash + 1;
-                out.replace_range(start..start + token_len, "***");
-            }
+    // Webhook path: /webhooks/1234567890/AbCdEf_token, every occurrence.
+    let mut from = 0;
+    while let Some(pos) = out[from..].find("/webhooks/") {
+        let id_start = from + pos + "/webhooks/".len();
+        from = id_start;
+        if let Some(slash) = out[id_start..].find('/') {
+            from = mask_word(&mut out, id_start + slash + 1, 1);
+        }
+    }
+    for scheme in ["Bearer ", "Bot "] {
+        let mut from = 0;
+        while let Some(pos) = out[from..].find(scheme) {
+            // Credentials are long; "Bot mode" in a sentence is not one.
+            from = mask_word(&mut out, from + pos + scheme.len(), 16);
         }
     }
     // Query params that may carry secrets.
@@ -50,6 +62,19 @@ pub fn redact_secrets(text: &str) -> String {
         redact_query_param(&mut out, key);
     }
     out
+}
+
+/// Mask the word starting at `start` when it has at least `min_len` bytes;
+/// returns where to resume the search.
+fn mask_word(text: &mut String, start: usize, min_len: usize) -> usize {
+    let len = text[start..]
+        .find(|c: char| matches!(c, '/' | '?' | '"' | ')') || c.is_whitespace())
+        .unwrap_or(text.len() - start);
+    if len < min_len {
+        return start;
+    }
+    text.replace_range(start..start + len, "***");
+    start + 3
 }
 
 fn redact_query_param(text: &mut String, key: &str) {

@@ -347,7 +347,7 @@ fn same_story_from_two_feeds_is_sent_once() {
             ),
             // Same story, other outlet, wording rewritten.
             (true, _) => (
-                "[AINews] GPT-6.3 Astra: OpenAI's new model is 3x cheaper with native audio".into(),
+                "GPT-6.3 Astra: OpenAI's new model is 3x cheaper with native audio".into(),
                 "https://other.com/ainews-astra".into(),
             ),
         };
@@ -493,4 +493,57 @@ fn podcasts_are_not_delivered() {
     let r2 = run_cycle(&store, &http, None, &opts(), None);
     assert_eq!(r2.articles_low_value, 1, "{r2:?}");
     assert_eq!(r2.dry_run_payloads.len(), 1, "{r2:?}");
+}
+
+/// Discord down for one cycle must not lose the article.
+#[test]
+fn failed_send_is_retried_next_cycle() {
+    let store = setup_store();
+    let recent = recent_rfc2822();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let feeds: Handler = Arc::new(move |_req| {
+        let first = h.fetch_add(1, Ordering::SeqCst) == 0;
+        let item = if first {
+            ("Baseline model", "https://ex.com/b", recent.as_str())
+        } else {
+            (
+                "Brand new model ships",
+                "https://ex.com/new",
+                recent.as_str(),
+            )
+        };
+        MockResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/rss+xml".into())],
+            body: rss(&[item]).into_bytes(),
+        }
+    });
+    let feeds = MockServer::start(feeds);
+    update_feed_url(&store, "feed1", &format!("{}/feed", feeds.addr));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let p = posts.clone();
+    let discord = MockServer::start(Arc::new(move |req| {
+        if req.method != "POST" {
+            return MockResponse::json(200, "[]");
+        }
+        match p.fetch_add(1, Ordering::SeqCst) {
+            0 => MockResponse::json(500, "{}"),
+            _ => MockResponse::json(200, r#"{"id":"1","channel_id":"c"}"#),
+        }
+    }));
+    let dc = specula_engine::discord::DiscordClient::for_testing("tok", &discord.addr).unwrap();
+    let http = HttpClient::new(true).unwrap();
+    let live = CycleOptions {
+        dry_run: false,
+        ..opts()
+    };
+    let _ = run_cycle(&store, &http, Some(&dc), &live, None);
+    let r2 = run_cycle(&store, &http, Some(&dc), &live, None);
+    assert_eq!(r2.sent.len(), 0, "{r2:?}");
+    assert_eq!(r2.feeds_failed.len(), 1, "{r2:?}");
+    let r3 = run_cycle(&store, &http, Some(&dc), &live, None);
+    assert_eq!(r3.sent.len(), 1, "{r3:?}");
+    let r4 = run_cycle(&store, &http, Some(&dc), &live, None);
+    assert_eq!(r4.sent.len(), 0, "{r4:?}");
 }

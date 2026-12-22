@@ -79,6 +79,7 @@ enum Commands {
 }
 
 fn main() -> Result<()> {
+    specula_engine::logs::init_stderr();
     let cli = Cli::parse();
     match cli.command {
         Commands::Init { data_dir } => {
@@ -133,7 +134,12 @@ fn main() -> Result<()> {
             guild_id,
             provision,
             allow_private,
-        ),
+        )
+        // The run page is public, the log is not: say why it failed there.
+        .inspect_err(|e| {
+            let msg = specula_engine::logs::redact_secrets(&format!("{e:#}"));
+            eprintln!("::error title=Specula::{}", msg.replace(['\r', '\n'], " "));
+        }),
     }
 }
 
@@ -321,7 +327,8 @@ fn run_cycle_cmd(
             .ollama_enabled
             .then(|| specula_engine::ollama::OllamaConfig::from_engine(&cfg.engine)),
         preview: false,
-        threat_intel: !dry_run,
+        threat_intel: true,
+        require_image: cfg.engine.require_image,
     };
 
     // Webhook mode needs at least one channel row for payloads to be built.
@@ -357,6 +364,47 @@ fn run_cycle_cmd(
         Some(&|msg: &str| eprintln!("cycle: {msg}")),
     );
     println!("{}", serde_json::to_string_pretty(&report)?);
+    for w in cycle_warnings(&report) {
+        // Shown on the public run page by GitHub Actions. On one line: a
+        // newline would let the rest be read as another workflow command.
+        eprintln!("::warning title=Specula::{}", w.replace(['\r', '\n'], " "));
+    }
 
     Ok(())
+}
+
+/// What the operator must see: the AI once failed on every article for weeks
+/// without a single visible message.
+fn cycle_warnings(report: &pipeline::CycleReport) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(ai) = &report.ai {
+        if let Some(reason) = &ai.unavailable_reason {
+            out.push(format!("IA indisponible ({}) : {reason}", ai.provider));
+        } else if !ai.available {
+            out.push(format!("IA injoignable ({})", ai.provider));
+        } else if ai.failed > 0 {
+            out.push(format!(
+                "IA {} ({}) : {} échec(s) sur {} appel(s). Dernière erreur : {}",
+                ai.provider,
+                ai.model,
+                ai.failed,
+                ai.calls,
+                ai.last_error.as_deref().unwrap_or("inconnue")
+            ));
+        }
+    }
+    if !report.feeds_failed.is_empty() {
+        let details: Vec<String> = report
+            .feeds_failed
+            .iter()
+            .take(5)
+            .map(|(id, e)| format!("{id} ({})", e.chars().take(120).collect::<String>()))
+            .collect();
+        out.push(format!(
+            "{} erreur(s) de flux ou d'envoi : {}",
+            report.feeds_failed.len(),
+            details.join(" ; ")
+        ));
+    }
+    out
 }

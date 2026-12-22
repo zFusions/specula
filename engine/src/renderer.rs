@@ -198,7 +198,11 @@ fn build_embed(
 
     let mut description = match digest {
         Some(d) => digest_description(d, ctx),
-        None => a.summary.as_deref().map(clean_text).unwrap_or_default(),
+        None => a
+            .summary
+            .as_deref()
+            .map(|s| escape_markdown(&clean_text(s)))
+            .unwrap_or_default(),
     };
     // Reserve room for fields/footer inside the 6000-char embed budget.
     let overhead = estimate_overhead(scored, ctx);
@@ -241,7 +245,7 @@ fn build_embed(
         if let Some(src) = a.author.as_deref() {
             fields.push(EmbedField {
                 name: "Auteur".into(),
-                value: truncate_chars(src, MAX_FIELD_VALUE, "…"),
+                value: truncate_chars(&escape_markdown(src), MAX_FIELD_VALUE, "…"),
                 inline: false,
             });
         }

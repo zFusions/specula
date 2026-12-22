@@ -66,6 +66,10 @@ fn main() {
         api_key: None,
         timeout_secs: 180,
         max_calls: 5,
+        provider: "ollama".into(),
+        min_interval_ms: 0,
+        reasoning_effort: None,
+        unavailable_reason: None,
     })
     .unwrap();
 

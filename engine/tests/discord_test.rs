@@ -89,6 +89,21 @@ fn retries_on_429_then_succeeds() {
     assert_eq!(server.request_count(), 2, "expected one retry after 429");
 }
 
+/// The last request a rate-limit bucket allows still succeeded: sending it
+/// again posted the same article twice (Park24, December 2026).
+#[test]
+fn success_with_empty_bucket_is_not_sent_twice() {
+    let handler: Handler = Arc::new(|_req| {
+        MockResponse::json(200, r#"{"id":"msg-1","channel_id":"ch1"}"#)
+            .with_header("x-ratelimit-remaining", "0")
+            .with_header("x-ratelimit-reset-after", "0.01")
+    });
+    let server = MockServer::start(handler);
+    let client = DiscordClient::for_testing("tok", &server.addr).unwrap();
+    client.send_channel_message("ch1", &test_payload()).unwrap();
+    assert_eq!(server.request_count(), 1);
+}
+
 #[test]
 fn gives_up_after_max_retries() {
     let handler: Handler = Arc::new(|_req| MockResponse::json(429, r#"{"retry_after":0.001}"#));

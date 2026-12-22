@@ -16,16 +16,17 @@ retention_days = 90
 # Fenêtre anti-doublons : un même sujet n'est pas renvoyé pendant 7 jours.
 dedup_window_hours = 168
 language = "fr"
-# IA : GitHub Models (gratuit, authentifié par le GITHUB_TOKEN du workflow,
-# permission `models: read`). Elle écrit le résumé en français, la section
-# « Pourquoi c'est grave ? » et écarte les podcasts et articles hors sujet.
-# Quota du palier gratuit : ~150 requêtes par jour pour gpt-4o-mini, d'où
-# le plafond par cycle (24 cycles x 6 = 144). Si l'IA ne répond pas,
-# Specula envoie un résumé tiré du flux (phrases complètes uniquement).
+# IA : écrit le résumé en français et la section « Pourquoi c'est grave ? »,
+# écarte podcasts et hors-sujet. "auto" prend le fournisseur dont le secret
+# GitHub existe : MISTRAL_API_KEY (crédits prépayés, moins de 1 $ par mois),
+# GEMINI_API_KEY (gratuit), GROQ_API_KEY. (GitHub Models a fermé le 30/07/2026.)
+# Sans clé : résumé tiré du flux, en anglais, et un avertissement s'affiche
+# sur la page du passage dans l'onglet Actions.
 ollama_enabled = true
-llm_provider = "github-models"
-llm_model = "openai/gpt-4o-mini"
-llm_max_calls_per_cycle = 6
+llm_provider = "auto"
+llm_max_calls_per_cycle = 25
+# Un article sans image n'est pas envoyé (sauf alerte critique).
+require_image = true
 
 [discord]
 # La destination vient des secrets GitHub (bot ou webhook), pas d'ici.

@@ -41,7 +41,10 @@ pub fn parse_opml(input: &str) -> EngineResult<Vec<OpmlFeed>> {
                     })?;
                     let key = attr.key.as_ref();
                     let value = attr
-                        .decode_and_unescape_value(reader.decoder())
+                        .decoded_and_normalized_value(
+                            quick_xml::XmlVersion::Implicit1_0,
+                            reader.decoder(),
+                        )
                         .map_err(|err| EngineError::Other(format!("invalid OPML value: {err}")))?
                         .into_owned();
                     match key {

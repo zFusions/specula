@@ -43,17 +43,18 @@ pub struct EngineSection {
     /// check). Provider chosen by `llm_provider`.
     #[serde(default, alias = "llm_enabled")]
     pub ollama_enabled: bool,
-    /// "ollama" (local server, desktop default), "github-models" (GitHub
-    /// Actions: authenticated with GITHUB_TOKEN, `models: read`), or
+    /// "ollama" (local server, desktop default), "mistral" (key in
+    /// MISTRAL_API_KEY), "gemini" (GEMINI_API_KEY), "groq" (GROQ_API_KEY),
+    /// "auto" (whichever of those keys is set) or
     /// "openai-compatible" (any HTTPS /chat/completions endpoint, key in
-    /// SPECULA_LLM_API_KEY).
+    /// SPECULA_LLM_API_KEY). "github-models" is retired (2026-07-30).
     #[serde(default = "default_llm_provider")]
     pub llm_provider: String,
-    /// Model for github-models / openai-compatible (ignored by Ollama,
-    /// which uses `ollama_model`).
+    /// Model for hosted providers; empty = the provider's default (ignored
+    /// by Ollama, which uses `ollama_model`).
     #[serde(default)]
     pub llm_model: String,
-    /// HTTPS endpoint for "openai-compatible".
+    /// HTTPS endpoint for "openai-compatible" (or to override a preset).
     #[serde(default)]
     pub llm_endpoint: String,
     /// Cap on AI calls per cycle (free tiers count requests per day).
@@ -68,6 +69,10 @@ pub struct EngineSection {
     /// Per-article LLM timeout in seconds.
     #[serde(default = "default_ollama_timeout")]
     pub ollama_timeout_seconds: u64,
+    /// Skip non-critical articles that have no illustration (feed image or
+    /// article og:image). Default true.
+    #[serde(default = "default_true")]
+    pub require_image: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -100,6 +105,9 @@ fn default_ollama_model() -> String {
 fn default_ollama_timeout() -> u64 {
     60
 }
+fn default_true() -> bool {
+    true
+}
 fn default_llm_provider() -> String {
     "ollama".into()
 }
@@ -124,6 +132,7 @@ impl Default for EngineSection {
             llm_model: String::new(),
             llm_endpoint: String::new(),
             llm_max_calls_per_cycle: default_llm_max_calls(),
+            require_image: true,
         }
     }
 }
@@ -169,18 +178,31 @@ impl EngineConfig {
         Ok(())
     }
 
-    fn validate(&self) -> EngineResult<()> {
+    pub fn validate(&self) -> EngineResult<()> {
         if self.config_version > CONFIG_VERSION {
             return Err(EngineError::Config(format!(
                 "config_version {} is newer than supported {}",
                 self.config_version, CONFIG_VERSION
             )));
         }
+        // Far out of range, date arithmetic overflows and every cycle panics.
+        let e = &self.engine;
+        if !(0..=3650).contains(&e.retention_days)
+            || !(1..=2160).contains(&e.dedup_window_hours)
+            || !(1.0..=8760.0).contains(&e.max_article_age_hours)
+        {
+            return Err(EngineError::Config(
+                "limites : retention_days 0-3650, dedup_window_hours 1-2160, max_article_age_hours 1-8760".into(),
+            ));
+        }
         match self.engine.llm_provider.as_str() {
-            "ollama" | "github-models" | "openai-compatible" => {}
+            // github-models is kept readable for old files; the engine
+            // reports it as retired instead of failing to start.
+            "ollama" | "auto" | "mistral" | "gemini" | "groq" | "openai-compatible"
+            | "github-models" => {}
             other => {
                 return Err(EngineError::Config(format!(
-                    "llm_provider inconnu {other:?} (ollama, github-models, openai-compatible)"
+                    "llm_provider inconnu {other:?} (ollama, auto, mistral, gemini, groq, openai-compatible)"
                 )))
             }
         }

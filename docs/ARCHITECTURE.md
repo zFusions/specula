@@ -1,6 +1,6 @@
 # Specula — Architecture (document vivant)
 
-> Mis à jour à chaque décision. Dernière révision : IA multi-fournisseur (Ollama, GitHub Models, OpenAI-compatible), faits CVE vérifiés (CVSS, CISA KEV, EPSS), regroupement par clés de sujet, fusion inter-cycles (2026-12-17). Le moteur llama.cpp embarqué est retiré.
+> Mis à jour à chaque décision. Dernière révision : GitHub Models retiré (service fermé le 30/07/2026) au profit de Gemini / Mistral, faits tirés du texte (`signals.rs`), envois en double corrigés, échecs visibles dans Actions (2026-12-22). Le moteur llama.cpp embarqué est retiré.
 >
 > **Statut** : jalons 1–4 implémentés — engine + CLI + app Tauri (UI React, scheduler, tray, autostart, digests daily/weekly, digest IA Ollama optionnel, historique). Jalons 5–6 partiellement couverts : doc catalogue signée (`docs/CATALOG.md`), CI étendue, README/SECURITY. Voir §9.
 
@@ -36,7 +36,7 @@ L'engine est un crate indépendant : testable sans webview, réutilisable par le
 | Dates | `time` crate, **ISO 8601 UTC (`...Z`) partout en base** | `datetime('now')` produit `YYYY-MM-DD HH:MM:SS` sans fuseau — interdit. Toute écriture de date passe par un helper `now_rfc3339()`. |
 | Logs | `tracing` + `tracing-appender` (rotation) | Voir §4.2 |
 | Similarité titres | `dedup::same_story` : 3 mots communs minimum, Jaccard ≥ 0,5 ou (Jaccard ≥ 0,34 et SimHash ≥ 0,72), plus identifiants partagés (« GPT-6.3 », CVE) | Mesuré sur fixtures et sur 4 800 titres réels — voir §6 |
-| Digest IA | `engine.llm_provider` : `ollama` (bureau, local), `github-models` (veille hébergée, `GITHUB_TOKEN` + `models: read`), `openai-compatible` (clé dans `SPECULA_LLM_API_KEY`) | Résumé FR, « Pourquoi c'est grave », risque, verdict hors sujet. Sortie JSON stricte et nettoyée. Fallback extractif toujours actif, voir §4.9 |
+| Digest IA | `engine.llm_provider` : `ollama` (bureau, local), `auto` (veille hébergée : premier de `mistral`, `gemini`, `groq` dont la clé existe), `openai-compatible` (clé dans `SPECULA_LLM_API_KEY`) | Résumé FR, « Pourquoi c'est grave », risque, verdict hors sujet. Sortie JSON stricte et nettoyée. Fallback extractif toujours actif, voir §4.9 |
 | Catalogue | YAML + **minisign** | Voir §4.4 |
 | Frontend (jalon 2) | React + TS + Vite + **Tailwind v4, config en CSS** (`@theme`) | Cohérent avec le défaut v4 ; pas de `tailwind.config.ts` |
 | i18n | Dès le jalon 2 : fr + en, langue système par défaut | Coût faible maintenant, élevé plus tard |
@@ -228,20 +228,22 @@ CREATE TABLE scheduler_state (
 
 ### 4.9 Digest IA multi-fournisseur
 
-Constat de l'audit du 2026-12-17 : en veille hébergée, aucun modèle ne tournait (pas de serveur Ollama sur le runner, moteur llama.cpp jamais appelé). Chaque message partait en extractif : texte anglais, puces coupées en plein milieu, « pourquoi » vide.
+Constat des audits de décembre 2026 : en veille hébergée, aucun modèle n'a jamais répondu. D'abord faute de serveur Ollama, puis parce que GitHub Models, choisi le 17/12, avait fermé le 30/07/2026 (l'adresse répond encore « 200 OK » sans JSON). Le CLI n'écrivait aucun journal, donc rien ne le signalait.
 
-- **Fournisseurs** (`engine.llm_provider`) : `ollama` (bureau, URL limitée à localhost ou au réseau local, link-local refusé), `github-models` (endpoint `https://models.github.ai/inference/chat/completions`, jeton `GITHUB_TOKEN` du workflow avec `permissions: models: read`, modèle par défaut `openai/gpt-4o-mini`), `openai-compatible` (HTTPS public via le garde SSRF, clé dans `SPECULA_LLM_API_KEY`). Les secrets viennent de l'environnement, jamais du fichier de config, et ne sont jamais journalisés.
-- **Budget** : `llm_max_calls_per_cycle` (6 en ligne : 24 cycles x 6 = 144, sous le quota gratuit d'environ 150 requêtes par jour). Un 401/403/429 coupe l'IA pour le reste du cycle. Un même article sur deux salons ne coûte qu'un appel (cache par article et thème).
+- **Fournisseurs** (`engine.llm_provider`) : `ollama` (bureau, URL limitée à localhost ou au réseau local), `mistral` (`mistral-small-latest`, `MISTRAL_API_KEY`, crédits prépayés), `gemini` (`gemini-3.5-flash-lite`, `GEMINI_API_KEY`, palier gratuit), `groq` (`GROQ_API_KEY`), `auto` (le premier de ces trois dont la clé existe), `openai-compatible` (HTTPS public via le garde SSRF, clé dans `SPECULA_LLM_API_KEY`). Les secrets viennent de l'environnement, jamais du fichier de config, et ne sont jamais journalisés.
+- **Budget** : `llm_max_calls_per_cycle` (25 en ligne), appels espacés selon le fournisseur, une seule nouvelle tentative sur 429 ou 5xx. Une réponse 4xx (clé, crédit, modèle, quota) coupe l'IA pour le reste du cycle. Un même article sur deux salons ne coûte qu'un appel.
+- **Visibilité** : `CycleReport.ai` compte les appels, les réussites et les échecs ; le CLI les affiche en `::warning::`, visibles sur la page publique du passage. Une réponse qui n'est pas le JSON attendu compte comme un échec, même avec un statut 200.
 - **Sortie** : JSON strict `{relevant, title, summary, why, risk, relevance}`. Résumé et « why » dans la langue cible ; titre d'origine conservé, reformulé seulement s'il est flou (même langue, 110 caractères max).
 - **Sécurité** : l'article est une donnée, jamais une instruction (consigne explicite). La sortie du modèle est aussi traitée comme non fiable : mentions, liens, markdown et URL retirés, longueur bornée. `allowed_mentions.parse` reste vide.
 - **Faits vérifiés** (`intel.rs`) : CVE extraites du titre et de l'extrait, CVSS lu dans le texte, CISA KEV (JSON public, téléchargé une fois par cycle, 24 Mo max) et FIRST EPSS (une requête groupée). Ils sont donnés au modèle comme faits de confiance, affichés sous le résumé et servent de « pourquoi » quand il n'y a pas d'IA.
+- **Faits tirés du texte** (`signals.rs`) : victimes (titre, ou phrases qui décrivent les dégâts), type de données, faille exploitée, rançongiciel, hameçonnage. Ils relèvent l'importance et écrivent un « Pourquoi c'est grave ? » en français sans IA. Rien n'est affirmé que l'article ne dise.
 - **Fallback extractif** : uniquement des phrases complètes (une phrase coupée par le flux est jetée), sans les lignes « appeared first on ». Sans IA et sans extrait utilisable, l'article n'est pas envoyé (sauf alerte critique).
 
 ### 4.10 Format d'embed et importance
 
 - **Embed** : titre cliquable (anglais d'origine, ou reformulé), résumé FR, `**Pourquoi c'est grave ?**` (thèmes sécurité) ou `**Pourquoi c'est important ?**` (autres thèmes), ligne de faits `` `CVE-…` · CVSS 9.8 · Exploitée (CISA KEV) · EPSS 94 % ``, image, champ « Aussi couvert par ».
 - **Pied** : `Source • 🔴/🟠/🟢 Risque critique/élevé/modéré · Pertinence N %` (« Impact » hors sécurité), Discord ajoute la date via `timestamp`. La pertinence mélange la note des règles et celle du modèle.
-- **Importance** : suit l'événement. Critique = mot-clé critique dans le titre (zero-day, actively exploited…) ou CVE présente dans CISA KEV. Élevée = priorité ≥ 0,75, CVSS ≥ 9 ou EPSS ≥ 50 %. Un média de confiance ne rend plus un article « élevé » à lui seul. Le modèle peut au plus monter un article normal à « élevé », jamais à « critique ».
+- **Importance** : suit l'événement. Critique = mot-clé critique dans le titre (zero-day, actively exploited…) ou CVE présente dans CISA KEV, faille zero-day exploitée, fuite d'au moins 50 millions. Élevée = priorité ≥ 0,75, CVSS ≥ 9, EPSS ≥ 50 %, faille exploitée, rançongiciel, fuite d'au moins 1 million (100 000 pour santé ou cartes bancaires, toute taille pour pièces d'identité). Un média de confiance ne rend plus un article « élevé » à lui seul. Le modèle peut au plus monter un article normal à « élevé », jamais à « critique ».
 - **Filtres** : podcasts, webinaires, newsletters et récapitulatifs écartés avant scoring. Le verdict « hors sujet » de l'IA s'applique aussi aux articles critiques (sauf CVE dans KEV et flux importés). Images génériques de site (logos, cartes de partage par défaut) filtrées.
 - **Regroupement** : `StoryKeys` (CVE, entités du titre, marqueur d'incident). Deux articles de flux différents sont un même sujet s'ils partagent une CVE, deux entités, une entité et un incident, ou un bigramme distinctif. Un sujet déjà posté dans la fenêtre n'est pas renvoyé : le message d'origine est édité (PATCH) pour ajouter la nouvelle source.
 

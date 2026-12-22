@@ -22,6 +22,7 @@ pub mod pipeline;
 pub mod provision;
 pub mod renderer;
 pub mod scorer;
+pub mod signals;
 pub mod store;
 pub mod summarizer;
 pub mod text;

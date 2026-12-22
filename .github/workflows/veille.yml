@@ -7,8 +7,8 @@ name: specula-watch
 #   - Mode bot (un salon par thème + top de la semaine) :
 #       SPECULA_BOT_TOKEN et SPECULA_GUILD_ID
 #   - Mode webhook (un seul salon) : SPECULA_WEBHOOK_URL
-# L'IA (GitHub Models) n'a besoin d'aucun secret : le GITHUB_TOKEN du job
-# suffit grâce à la permission `models: read`.
+#   - IA (résumés en français, « Pourquoi c'est grave ? »), une seule suffit :
+#       GEMINI_API_KEY (gratuit) ou MISTRAL_API_KEY (crédits prépayés)
 #
 # Attention : GitHub désactive les workflows planifiés d'un dépôt public
 # sans activité depuis 60 jours. Un e-mail prévient avant ; il suffit alors
@@ -16,14 +16,15 @@ name: specula-watch
 
 on:
   schedule:
-    - cron: "17 * * * *" # toutes les heures à :17
+    # Quatre créneaux par heure : GitHub n'honorait que 9 % des passages
+    # horaires (mesuré du 28/11 au 21/12/2026, 11 h d'écart médian).
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch: {}
 
 # Lecture seule : l'état (base SQLite anti-doublons) vit dans le cache
 # Actions, plus dans l'historique git.
 permissions:
   contents: read
-  models: read
 
 # Deux cycles en parallèle pourraient envoyer le même article deux fois.
 concurrency:
@@ -33,34 +34,43 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
 
       # Dernier état connu. Sans cache (premier lancement ou cache expiré),
       # le premier cycle marque les articles comme vus sans rien envoyer.
       - name: Restore watch state
-        uses: actions/cache/restore@v4
+        id: state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hosted/state
-          key: specula-state-${{ github.run_id }}
+          key: specula-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: specula-state-
       # Les anciennes entrées specula-state-* (quelques Mo) sont évincées
       # automatiquement par GitHub après 7 jours sans accès.
+
+      - name: Warn when the state is lost
+        if: steps.state.outputs.cache-matched-key == ''
+        run: |
+          echo "::warning title=Specula::Aucun état précédent : ce passage marque les articles comme vus sans rien envoyer."
 
       - name: Build CLI
         run: cargo build --release -p specula-cli
 
       - name: Run one watch cycle
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           SPECULA_WEBHOOK_URL: ${{ secrets.SPECULA_WEBHOOK_URL }}
           SPECULA_BOT_TOKEN: ${{ secrets.SPECULA_BOT_TOKEN }}
           SPECULA_GUILD_ID: ${{ secrets.SPECULA_GUILD_ID }}
@@ -86,7 +96,7 @@ jobs:
       # sont notés dans la base, ce qui évite de les renvoyer.
       - name: Save watch state
         if: always() && hashFiles('hosted/state/specula.db') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hosted/state
-          key: specula-state-${{ github.run_id }}
+          key: specula-state-${{ github.run_id }}-${{ github.run_attempt }}
