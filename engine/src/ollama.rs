@@ -655,6 +655,7 @@ impl OllamaClient {
              - why: ALWAYS written in {lang}, 1 to 2 sentences, max 260 characters, never empty: the concrete consequence (what is at risk and for whom, who must act and how). Base it on the article and the verified facts; no speculation beyond them.\n\
              - risk: critical = flaw exploited in the wild on widely deployed systems or massive breach; high = serious flaw or confirmed breach; medium = notable but limited; low = no direct risk (research, product news).\n\
              - relevance: how useful this is for a reader of this theme.\n\
+             - Correct spelling with every accent and diacritic of the language (é, è, ê, à, ù, ç, ô...): \"données exposées\", never \"donnees exposees\".\n\
              - No emoji, no hype words, no filler."
         );
         let excerpt: String = clean_text(article.summary.as_deref().unwrap_or(""))
@@ -1047,6 +1048,10 @@ mod tests {
         assert!(!d.tldr.contains('<'));
         assert!(!sanitize_model_text("voir httpshttp://://evil.tld", 99).contains("://"));
         assert!(!sanitize_model_text("voir HTTPS://evil.tld", 99).contains("://"));
+        assert_eq!(
+            sanitize_model_text("Données ciblées, à corriger dès que ça fuit", 99),
+            "Données ciblées, à corriger dès que ça fuit"
+        );
         assert_eq!(d.relevant, Some(true));
         assert_eq!(d.title, "Original title here");
     }
